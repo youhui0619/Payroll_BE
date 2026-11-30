@@ -125,12 +125,11 @@ WHERE request."status" = 'PENDING_APPROVAL'
 
 UPDATE "overtime_requests" AS request
 SET "pendingApproverMembershipId" = membership.id
-FROM "company_memberships" AS membership
-JOIN "employees" AS employee
-  ON employee."companyId" = request."companyId"
- AND employee.id = request."employeeId"
+FROM "company_memberships" AS membership, "employees" AS employee
 WHERE request."status" = 'PENDING_APPROVAL'
   AND request."approvalStage" = 'MANAGER'
+  AND employee."companyId" = request."companyId"
+  AND employee.id = request."employeeId"
   AND employee."managerId" IS NOT NULL
   AND membership."companyId" = request."companyId"
   AND membership."employeeId" = employee."managerId"
@@ -138,12 +137,11 @@ WHERE request."status" = 'PENDING_APPROVAL'
 
 UPDATE "attendance_adjustments" AS request
 SET "pendingApproverMembershipId" = membership.id
-FROM "company_memberships" AS membership
-JOIN "employees" AS employee
-  ON employee."companyId" = request."companyId"
- AND employee.id = request."employeeId"
+FROM "company_memberships" AS membership, "employees" AS employee
 WHERE request."status" = 'PENDING_APPROVAL'
   AND request."approvalStage" = 'MANAGER'
+  AND employee."companyId" = request."companyId"
+  AND employee.id = request."employeeId"
   AND employee."managerId" IS NOT NULL
   AND membership."companyId" = request."companyId"
   AND membership."employeeId" = employee."managerId"
