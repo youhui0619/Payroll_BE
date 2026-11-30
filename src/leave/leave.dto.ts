@@ -126,6 +126,26 @@ export class LeaveApplicationQueryDto extends PageDto {
   @Transform(emptyStringAsUndefined)
   @IsUUID()
   employeeId?: string;
+
+  @ApiPropertyOptional({
+    format: 'date',
+    description: 'Only applications starting on or after this date.',
+  })
+  @IsOptional()
+  @Transform(emptyStringAsUndefined)
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  startDate?: string;
+
+  @ApiPropertyOptional({
+    format: 'date',
+    description: 'Only applications ending on or before this date.',
+  })
+  @IsOptional()
+  @Transform(emptyStringAsUndefined)
+  @IsDateString({ strict: true })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  endDate?: string;
 }
 
 export class LeaveServiceEntitlementTierDto {

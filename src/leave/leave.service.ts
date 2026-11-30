@@ -23,7 +23,7 @@ import {
   privileged,
   selfEmployee,
 } from '../common/domain';
-import { PageDto, paginated } from '../common/page.dto';
+import { paginated } from '../common/page.dto';
 import {
   notifyApproversInTransaction,
   notifyEmployeeInTransaction,
@@ -1274,6 +1274,8 @@ export class LeaveService {
     all = false,
     requestedEmployeeId?: string,
   ) {
+    if (q.startDate && q.endDate && q.endDate < q.startDate)
+      fail('INVALID_RANGE', 'End date precedes start date.', 400);
     const employeeId = requestedEmployeeId
       ? (
           await this.db.employee.findUnique({
@@ -1293,6 +1295,8 @@ export class LeaveService {
     const where = {
       companyId: m.companyId,
       ...(employeeId ? { employeeId } : {}),
+      ...(q.startDate ? { startDate: { gte: dateOnly(q.startDate) } } : {}),
+      ...(q.endDate ? { endDate: { lte: dateOnly(q.endDate) } } : {}),
     };
     const [data, total] = await this.db.$transaction([
       this.db.leaveRequest.findMany({
@@ -1588,13 +1592,18 @@ export class LeaveService {
       { isolationLevel: 'Serializable' },
     );
   }
-  async pending(m: Membership, q: PageDto) {
+  async pending(m: Membership, q: LeaveApplicationQueryDto) {
+    if (q.startDate && q.endDate && q.endDate < q.startDate)
+      fail('INVALID_RANGE', 'End date precedes start date.', 400);
     if (!m.employeeId && !privileged(m, ['OWNER', 'HR']))
       return paginated([], 0, q, {
         summary: { statusCounts: makeStatusCounts(LEAVE_STATUS_VALUES) },
       });
     const where: Prisma.LeaveRequestWhereInput = {
       companyId: m.companyId,
+      ...(q.employeeId ? { employeeId: q.employeeId } : {}),
+      ...(q.startDate ? { startDate: { gte: dateOnly(q.startDate) } } : {}),
+      ...(q.endDate ? { endDate: { lte: dateOnly(q.endDate) } } : {}),
       status: { in: pending },
       ...(privileged(m, ['OWNER'])
         ? {}

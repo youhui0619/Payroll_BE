@@ -16,7 +16,6 @@ import {
   ApiOkResponse,
 } from '@nestjs/swagger';
 import { Roles, TenantRequest } from '../auth/auth.decorators';
-import { PageDto } from '../common/page.dto';
 import { DecisionDto } from '../common/domain';
 import {
   LeaveDto,
@@ -148,7 +147,8 @@ export class LeaveController {
   all(@Req() r: TenantRequest, @Query() q: LeaveApplicationQueryDto) {
     return this.service.list(r.membership, q, true);
   }
-  @Get('pending') pending(@Req() r: TenantRequest, @Query() q: PageDto) {
+  @Get('pending')
+  pending(@Req() r: TenantRequest, @Query() q: LeaveApplicationQueryDto) {
     return this.service.pending(r.membership, q);
   }
   @Post('applications') create(@Req() r: TenantRequest, @Body() d: LeaveDto) {
