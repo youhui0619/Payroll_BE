@@ -276,7 +276,7 @@ export class OvertimeService {
           where: { companyId_id: { companyId: m.companyId, id } },
         });
         if (!row) throw new NotFoundException();
-        if (row.status !== 'DRAFT')
+        if (row.status !== 'PENDING')
           fail(
             'INVALID_STATE',
             'Only draft overtime requests can be edited.',
@@ -330,7 +330,8 @@ export class OvertimeService {
     if (mode === 'pending') {
       where = {
         ...where,
-        status: 'PENDING_MANAGER',
+        status: 'PENDING_APPROVAL',
+        approvalStage: 'MANAGER',
         ...(privileged(m, ['OWNER', 'HR'])
           ? {}
           : m.employeeId
@@ -433,7 +434,7 @@ export class OvertimeService {
         if (!row) throw new NotFoundException();
         if (row.employeeId !== m.employeeId && !privileged(m, ['OWNER', 'HR']))
           throw new ForbiddenException();
-        if (row.status !== 'DRAFT')
+        if (row.status !== 'PENDING')
           fail(
             'INVALID_STATE',
             'Only draft overtime requests can be submitted.',
@@ -476,9 +477,22 @@ export class OvertimeService {
             'All supporting documents must pass scanning before submission.',
             409,
           );
+        const managerMembership = await tx.membership.findFirst({
+          where: {
+            companyId: m.companyId,
+            employeeId: row.employee.managerId,
+            active: true,
+          },
+          select: { id: true },
+        });
         const data = await tx.overtimeRequest.update({
           where: { companyId_id: { companyId: m.companyId, id } },
-          data: { status: 'PENDING_MANAGER', submittedAt: new Date() },
+          data: {
+            status: 'PENDING_APPROVAL',
+            approvalStage: 'MANAGER',
+            pendingApproverMembershipId: managerMembership?.id ?? null,
+            submittedAt: new Date(),
+          },
           include: this.include,
         });
         await audit(tx, m, 'OVERTIME_SUBMITTED', id);
@@ -497,7 +511,10 @@ export class OvertimeService {
           include: { employee: true },
         });
         if (!row) throw new NotFoundException();
-        if (row.status !== 'PENDING_MANAGER')
+        if (
+          row.status !== 'PENDING_APPROVAL' ||
+          row.approvalStage !== 'MANAGER'
+        )
           fail('INVALID_STATE', 'Overtime is not awaiting a decision.', 409);
         if (row.employeeId === m.employeeId)
           throw new ForbiddenException('You cannot approve your own overtime.');
@@ -511,6 +528,8 @@ export class OvertimeService {
           where: { companyId_id: { companyId: m.companyId, id } },
           data: {
             status,
+            approvalStage: null,
+            pendingApproverMembershipId: null,
             decisionComment: d.comment?.trim() || null,
             decidedBy: m.userId,
             decidedAt: new Date(),
@@ -533,7 +552,7 @@ export class OvertimeService {
         if (!row) throw new NotFoundException();
         if (row.employeeId !== m.employeeId && !privileged(m, ['OWNER', 'HR']))
           throw new ForbiddenException();
-        if (!['DRAFT', 'PENDING_MANAGER'].includes(row.status))
+        if (!['PENDING', 'PENDING_APPROVAL'].includes(row.status))
           fail(
             'INVALID_STATE',
             'Only unapproved overtime can be cancelled.',
@@ -541,7 +560,11 @@ export class OvertimeService {
           );
         const data = await tx.overtimeRequest.update({
           where: { companyId_id: { companyId: m.companyId, id } },
-          data: { status: 'CANCELLED' },
+          data: {
+            status: 'CANCELLED',
+            approvalStage: null,
+            pendingApproverMembershipId: null,
+          },
           include: this.include,
         });
         await audit(tx, m, 'OVERTIME_CANCELLED', id);

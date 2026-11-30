@@ -325,13 +325,14 @@ async function main() {
       requestedClockOut: '2026-11-25T17:00:00.000Z',
       reason: 'Forgot to clock in and out',
     });
-    assert.equal(adjustment.data.status, 'PENDING_MANAGER');
+    assert.equal(adjustment.data.status, 'PENDING_APPROVAL');
     const managerDecision = await attendanceAdjustments.decide(
       managerMember,
       adjustment.data.id,
       { decision: 'APPROVE' },
     );
-    assert.equal(managerDecision.data.status, 'PENDING_HR');
+    assert.equal(managerDecision.data.status, 'PENDING_APPROVAL');
+    assert.equal(managerDecision.data.approvalStage, 'HR');
     const hrDecision = await attendanceAdjustments.decide(
       owner,
       adjustment.data.id,
@@ -595,6 +596,7 @@ async function main() {
         reason: 'Test',
       })
     ).data;
+    assert.equal(application.status, 'PENDING');
     await leave.edit(member, application.id, {
       policyId: policy.id,
       startDate: date,
@@ -602,7 +604,10 @@ async function main() {
       halfDay: true,
       reason: 'Half day instead',
     });
-    await leave.submit(member, application.id);
+    const submittedApplication = (await leave.submit(member, application.id))
+      .data;
+    assert.equal(submittedApplication.status, 'PENDING_APPROVAL');
+    assert.equal(submittedApplication.approvalStage, 'HR');
     const reservedBalance = (
       await leave.balance(member, { year: 2099 })
     ).data.find((row) => row.policyId === policy.id);
@@ -966,7 +971,7 @@ async function main() {
     const raceResult = await db.claim.findUniqueOrThrow({
       where: { id: race.id },
     });
-    if (raceResult.status === 'PENDING_MANAGER')
+    if (raceResult.status === 'PENDING_APPROVAL')
       assert.equal(
         (
           await db.storedFile.findUniqueOrThrow({
@@ -975,7 +980,7 @@ async function main() {
         ).archived,
         false,
       );
-    else assert.equal(raceResult.status, 'DRAFT');
+    else assert.equal(raceResult.status, 'PENDING');
     console.log(
       'PASS receipt requirements, limits, frozen policies, decision history, file access and archive/submit race',
     );

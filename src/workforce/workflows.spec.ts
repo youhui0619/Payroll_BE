@@ -199,7 +199,8 @@ const leave = {
   companyId: 'company',
   employeeId: 'employee',
   policyId: 'policy',
-  status: 'PENDING_HR',
+  status: 'PENDING_APPROVAL',
+  approvalStage: 'HR',
   days: new Prisma.Decimal(2),
   startDate: new Date('2099-01-01'),
   endDate: new Date('2099-01-02'),
@@ -254,7 +255,7 @@ describe('leave balances and decisions', () => {
             _sum: { days: new Prisma.Decimal(2) },
           },
         ];
-      if (statuses?.includes('PENDING_MANAGER'))
+      if (statuses?.includes('PENDING_APPROVAL'))
         return [
           {
             employeeId: 'employee',
@@ -395,13 +396,11 @@ describe('leave balances and decisions', () => {
 
     const result = await new LeaveService(db).balance(member, { year: 2026 });
 
-    expect(db.leavePolicy.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          code: { in: ['AL', 'ML'] },
-        }),
-      }),
-    );
+    const policyQuery = db.leavePolicy.findMany.mock.calls[0][0];
+    expect(policyQuery.where.AND[0].OR).toEqual([
+      { code: { equals: 'AL', mode: 'insensitive' } },
+      { code: { equals: 'ML', mode: 'insensitive' } },
+    ]);
     expect(result.data.map((policy) => policy.code)).toEqual(['AL', 'ML']);
   });
 
@@ -418,11 +417,8 @@ describe('leave balances and decisions', () => {
 
     const result = await new LeaveService(db).balance(member, { year: 2026 });
 
-    expect(db.leavePolicy.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ code: { in: [] } }),
-      }),
-    );
+    const policyQuery = db.leavePolicy.findMany.mock.calls[0][0];
+    expect(policyQuery.where.AND[0]).toEqual({ code: { in: [] } });
     expect(result.data).toEqual([]);
   });
 
@@ -536,7 +532,8 @@ describe('claim workflow', () => {
     id: 'claim',
     employeeId: 'employee',
     managerId: 'manager',
-    status: 'PENDING_MANAGER',
+    status: 'PENDING_APPROVAL',
+    approvalStage: 'MANAGER',
     paymentMethod: 'BANK_TRANSFER',
     date: new Date('2026-01-01'),
   };
@@ -561,7 +558,10 @@ describe('claim workflow', () => {
     );
     expect(db.claim.update).toHaveBeenCalledWith({
       where: { companyId_id: { companyId: 'company', id: 'claim' } },
-      data: expect.objectContaining({ status: 'PENDING_FINANCE' }),
+      data: expect.objectContaining({
+        status: 'PENDING_APPROVAL',
+        approvalStage: 'FINANCE',
+      }),
     });
   });
   it('blocks standalone payment of payroll claims', async () => {

@@ -221,9 +221,18 @@ export class AttendanceAdjustmentsService {
         }))
       )
         throw new NotFoundException('Attendance session not found.');
-      const status = employee.managerId
-        ? RequestStatus.PENDING_MANAGER
-        : RequestStatus.PENDING_HR;
+      const approvalStage = employee.managerId ? 'MANAGER' : 'HR';
+      const pendingApproverMembership = employee.managerId
+        ? await tx.membership.findFirst({
+            where: {
+              companyId: m.companyId,
+              employeeId: employee.managerId,
+              active: true,
+            },
+            select: { id: true },
+          })
+        : null;
+      const status = RequestStatus.PENDING_APPROVAL;
       const adjustment = await tx.attendanceAdjustment.create({
         data: {
           companyId: m.companyId,
@@ -235,6 +244,9 @@ export class AttendanceAdjustmentsService {
           requestedClockOut: clockOut,
           reason: dto.reason.trim(),
           status,
+          approvalStage,
+          pendingApproverMembershipId: pendingApproverMembership?.id ?? null,
+          submittedAt: new Date(),
         },
       });
       await tx.attendanceAdjustmentEvent.create({
@@ -270,7 +282,7 @@ export class AttendanceAdjustmentsService {
       ...(pending
         ? {
             status: {
-              in: [RequestStatus.PENDING_MANAGER, RequestStatus.PENDING_HR],
+              in: [RequestStatus.PENDING_APPROVAL],
             },
           }
         : q.status
@@ -342,7 +354,14 @@ export class AttendanceAdjustmentsService {
       const admin = privileged(m, ['OWNER', 'HR']);
       const manager =
         m.employeeId !== null && m.employeeId === row.employee.managerId;
-      if (row.status === RequestStatus.PENDING_MANAGER) {
+      if (row.status !== RequestStatus.PENDING_APPROVAL) {
+        fail(
+          'INVALID_ATTENDANCE_ADJUSTMENT_STATE',
+          'Only pending attendance adjustments can be decided.',
+          409,
+        );
+      }
+      if (row.approvalStage === 'MANAGER') {
         if (!manager && !admin) throw new ForbiddenException();
         if (admin && !manager && d.decision === 'APPROVE' && !d.comment?.trim())
           fail(
@@ -350,7 +369,7 @@ export class AttendanceAdjustmentsService {
             'HR direct correction requires a reason.',
             400,
           );
-      } else if (row.status === RequestStatus.PENDING_HR) {
+      } else if (row.approvalStage === 'HR') {
         if (!admin) throw new ForbiddenException();
       } else {
         fail(
@@ -360,16 +379,22 @@ export class AttendanceAdjustmentsService {
         );
       }
       await this.assertUnlocked(tx, m.companyId, row.date);
-      const next =
+      const nextStatus =
         d.decision === 'REJECT'
           ? RequestStatus.REJECTED
-          : row.status === RequestStatus.PENDING_MANAGER && manager
-            ? RequestStatus.PENDING_HR
+          : row.approvalStage === 'MANAGER' && manager
+            ? RequestStatus.PENDING_APPROVAL
             : RequestStatus.APPROVED;
-      if (next === RequestStatus.APPROVED) await this.apply(tx, row);
+      const nextStage =
+        nextStatus === RequestStatus.PENDING_APPROVAL ? ('HR' as const) : null;
+      if (nextStatus === RequestStatus.APPROVED) await this.apply(tx, row);
       const updated = await tx.attendanceAdjustment.update({
         where: { id: row.id },
-        data: { status: next },
+        data: {
+          status: nextStatus,
+          approvalStage: nextStage,
+          pendingApproverMembershipId: null,
+        },
       });
       await tx.attendanceAdjustmentEvent.create({
         data: {
@@ -377,13 +402,13 @@ export class AttendanceAdjustmentsService {
           adjustmentId: row.id,
           actorId: m.userId,
           fromStatus: row.status,
-          toStatus: next,
+          toStatus: nextStatus,
           comment: d.comment?.trim() || null,
         },
       });
       await audit(tx, m, 'ATTENDANCE_ADJUSTMENT_DECIDED', row.id, {
         fromStatus: row.status,
-        toStatus: next,
+        toStatus: nextStatus,
         comment: d.comment?.trim() || null,
       });
       return { data: updated };
@@ -432,6 +457,9 @@ export class AttendanceAdjustmentsService {
           requestedClockOut: clockOut,
           reason: dto.reason.trim(),
           status: RequestStatus.APPROVED,
+          approvalStage: null,
+          pendingApproverMembershipId: null,
+          submittedAt: new Date(),
         },
       });
       await this.apply(tx, adjustment);

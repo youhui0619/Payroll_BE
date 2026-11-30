@@ -20,6 +20,7 @@ function database() {
       update: jest.fn(),
       findUniqueOrThrow: jest.fn(),
     },
+    membership: { findFirst: jest.fn() },
     attendanceAdjustmentEvent: { create: jest.fn() },
     attendanceSession: {
       findFirst: jest.fn(),
@@ -35,7 +36,7 @@ function database() {
 }
 
 describe('attendance adjustments', () => {
-  it('creates an idempotent employee request with the manager workflow status', async () => {
+  it('creates an idempotent employee request with the manager approval stage', async () => {
     const db = database();
     const employeeMember = {
       ...owner,
@@ -51,7 +52,7 @@ describe('attendance adjustments', () => {
     db.payrollRun.findFirst.mockResolvedValue(null);
     db.attendanceAdjustment.create.mockResolvedValue({
       id: 'adjustment',
-      status: RequestStatus.PENDING_MANAGER,
+      status: RequestStatus.PENDING_APPROVAL,
     });
     const result = await new AttendanceAdjustmentsService(db).create(
       employeeMember,
@@ -62,11 +63,11 @@ describe('attendance adjustments', () => {
         reason: 'Forgot to clock in',
       },
     );
-    expect(result.data.status).toBe(RequestStatus.PENDING_MANAGER);
+    expect(result.data.status).toBe(RequestStatus.PENDING_APPROVAL);
     expect(db.attendanceAdjustmentEvent.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         fromStatus: null,
-        toStatus: RequestStatus.PENDING_MANAGER,
+        toStatus: RequestStatus.PENDING_APPROVAL,
       }),
     });
   });
@@ -87,20 +88,22 @@ describe('attendance adjustments', () => {
       date: new Date('2026-11-24T00:00:00.000Z'),
       requestedClockIn: new Date('2026-11-24T09:00:00.000Z'),
       requestedClockOut: new Date('2026-11-24T17:00:00.000Z'),
-      status: RequestStatus.PENDING_MANAGER,
+      status: RequestStatus.PENDING_APPROVAL,
+      approvalStage: 'MANAGER',
       employee: { id: 'employee', managerId: 'manager' },
     });
     db.payrollRun.findFirst.mockResolvedValue(null);
     db.attendanceAdjustment.update.mockResolvedValue({
       id: 'adjustment',
-      status: RequestStatus.PENDING_HR,
+      status: RequestStatus.PENDING_APPROVAL,
+      approvalStage: 'HR',
     });
     const result = await new AttendanceAdjustmentsService(db).decide(
       manager,
       'adjustment',
       { decision: 'APPROVE' },
     );
-    expect(result.data.status).toBe(RequestStatus.PENDING_HR);
+    expect(result.data.status).toBe(RequestStatus.PENDING_APPROVAL);
     expect(db.attendanceSession.create).not.toHaveBeenCalled();
   });
 
@@ -114,7 +117,8 @@ describe('attendance adjustments', () => {
       date: new Date('2026-11-24T00:00:00.000Z'),
       requestedClockIn: new Date('2026-11-24T09:00:00.000Z'),
       requestedClockOut: new Date('2026-11-24T17:00:00.000Z'),
-      status: RequestStatus.PENDING_HR,
+      status: RequestStatus.PENDING_APPROVAL,
+      approvalStage: 'HR',
       employee: { id: 'employee', managerId: null },
     });
     db.payrollRun.findFirst.mockResolvedValue(null);

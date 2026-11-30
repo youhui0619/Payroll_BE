@@ -72,7 +72,7 @@ export class PayrollExecutionService {
           employeeId: { in: employeeIds },
           policyId: { in: policyIds },
           paid: true,
-          status: { in: ['PENDING_MANAGER', 'PENDING_HR'] },
+          status: 'PENDING_APPROVAL',
           startDate: { gte: start, lt: next },
         },
         select: { employeeId: true, policyId: true, days: true },

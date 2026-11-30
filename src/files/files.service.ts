@@ -112,7 +112,7 @@ export class FilesService {
               companyId_id: { companyId: m.companyId, id: row.claimId },
             },
           });
-          if (!claim || claim.status !== 'DRAFT')
+          if (!claim || claim.status !== 'PENDING')
             fail(
               'ATTACHMENT_LOCKED',
               'Submitted claim receipts must be retained.',
@@ -144,7 +144,7 @@ export class FilesService {
               },
             },
           });
-          if (!overtime || overtime.status !== 'DRAFT')
+          if (!overtime || overtime.status !== 'PENDING')
             fail(
               'ATTACHMENT_LOCKED',
               'Submitted overtime documents must be retained.',
@@ -234,7 +234,7 @@ export class FilesService {
                 id: d.claimId,
                 companyId: m.companyId,
                 employeeId: employeeId as string,
-                status: 'DRAFT',
+                status: 'PENDING',
               },
             });
             if (!claim)
@@ -258,7 +258,7 @@ export class FilesService {
                 id: d.overtimeRequestId,
                 companyId: m.companyId,
                 employeeId: employeeId as string,
-                status: 'DRAFT',
+                status: 'PENDING',
               },
             });
             if (!overtime)

@@ -1,7 +1,6 @@
 generator client {
   provider = "prisma-client-js"
 }
-
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
@@ -96,6 +95,10 @@ model Membership {
   active     Boolean   @default(true)
   user       User      @relation(fields: [userId], references: [id], onDelete: Restrict)
   company    Company   @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  pendingLeaveRequests LeaveRequest[] @relation("LeavePendingApprover")
+  pendingAttendanceAdjustments AttendanceAdjustment[] @relation("AttendancePendingApprover")
+  pendingClaims Claim[] @relation("ClaimPendingApprover")
+  pendingOvertimeRequests OvertimeRequest[] @relation("OvertimePendingApprover")
 
   @@unique([companyId, userId])
   @@unique([companyId, employeeId])
@@ -447,7 +450,11 @@ model AttendanceAdjustment {
   requestedClockIn    DateTime?                 @db.Timestamptz(3)
   requestedClockOut   DateTime?                 @db.Timestamptz(3)
   reason              String
-  status              RequestStatus             @default(PENDING_MANAGER)
+  status              RequestStatus             @default(PENDING_APPROVAL)
+  approvalStage       ApprovalStage?
+  pendingApproverMembershipId String?            @db.Uuid
+  pendingApproverMembership Membership?          @relation("AttendancePendingApprover", fields: [pendingApproverMembershipId], references: [id], onDelete: Restrict)
+  submittedAt         DateTime?                 @db.Timestamptz(3)
   createdAt           DateTime                  @default(now()) @db.Timestamptz(3)
   updatedAt           DateTime                  @updatedAt @db.Timestamptz(3)
   company             Company                   @relation(fields: [companyId], references: [id], onDelete: Restrict)
@@ -459,6 +466,7 @@ model AttendanceAdjustment {
   @@unique([companyId, idempotencyKey])
   @@index([companyId, employeeId, status, date])
   @@index([companyId, status, date])
+  @@index([companyId, status, approvalStage])
   @@map("attendance_adjustments")
 }
 
@@ -479,11 +487,8 @@ model AttendanceAdjustmentEvent {
 }
 
 enum RequestStatus {
-  DRAFT
   PENDING
-  PENDING_MANAGER
-  PENDING_HR
-  PENDING_FINANCE
+  PENDING_APPROVAL
   APPROVED
   REJECTED
   CANCELLED
@@ -495,6 +500,12 @@ enum LeaveApproval {
   MANAGER_HR
   HR_ONLY
   NO_APPROVAL
+}
+
+enum ApprovalStage {
+  MANAGER
+  HR
+  FINANCE
 }
 
 model LeavePolicy {
@@ -545,11 +556,15 @@ model LeaveRequest {
   reason          String
   status          RequestStatus @default(PENDING)
   managerId       String?       @db.Uuid
+  approvalStage               ApprovalStage?
+  pendingApproverMembershipId String?             @db.Uuid
+  pendingApproverMembership   Membership?         @relation("LeavePendingApprover", fields: [pendingApproverMembershipId], references: [id], onDelete: Restrict)
   approval        LeaveApproval
   paid            Boolean
   decisionComment String?
   decidedBy       String?       @db.Uuid
   decidedAt       DateTime?     @db.Timestamptz(3)
+  submittedAt     DateTime?     @db.Timestamptz(3)
   createdAt       DateTime      @default(now()) @db.Timestamptz(3)
   employee        Employee      @relation(fields: [companyId, employeeId], references: [companyId, id], onDelete: Restrict)
   policy          LeavePolicy   @relation(fields: [companyId, policyId], references: [companyId, id], onDelete: Restrict)
@@ -559,6 +574,7 @@ model LeaveRequest {
 
   @@unique([companyId, id])
   @@index([companyId, employeeId, startDate, endDate])
+  @@index([companyId, status, approvalStage])
   @@map("leave_requests")
 }
 
@@ -628,7 +644,10 @@ model Claim {
   date                 DateTime      @db.Date
   amount               Decimal       @db.Decimal(14, 2)
   description          String
-  status               RequestStatus @default(DRAFT)
+  status               RequestStatus @default(PENDING)
+  approvalStage        ApprovalStage?
+  pendingApproverMembershipId String? @db.Uuid
+  pendingApproverMembership Membership? @relation("ClaimPendingApprover", fields: [pendingApproverMembershipId], references: [id], onDelete: Restrict)
   managerId            String?       @db.Uuid
   paymentMethod        String
   paymentDate          DateTime?     @db.Date
@@ -645,6 +664,7 @@ model Claim {
 
   @@unique([companyId, id])
   @@index([companyId, employeeId, status])
+  @@index([companyId, status, approvalStage])
   @@map("claims")
 }
 
@@ -1044,7 +1064,10 @@ model OvertimeRequest {
   hourlyRateMultiplier Decimal       @default(1.5) @db.Decimal(5, 2)
   earningCode          String        @default("OT")
   description          String
-  status               RequestStatus @default(DRAFT)
+  status               RequestStatus @default(PENDING)
+  approvalStage        ApprovalStage?
+  pendingApproverMembershipId String? @db.Uuid
+  pendingApproverMembership Membership? @relation("OvertimePendingApprover", fields: [pendingApproverMembershipId], references: [id], onDelete: Restrict)
   submittedAt          DateTime?     @db.Timestamptz(3)
   decisionComment      String?
   decidedBy            String?       @db.Uuid
@@ -1060,6 +1083,7 @@ model OvertimeRequest {
   @@unique([companyId, id])
   @@index([companyId, employeeId, overtimeDate])
   @@index([companyId, status])
+  @@index([companyId, status, approvalStage])
   @@map("overtime_requests")
 }
 

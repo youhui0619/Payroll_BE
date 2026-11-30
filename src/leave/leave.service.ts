@@ -50,7 +50,7 @@ import {
   syncCompanyLeaveEntitlements,
 } from './leave-accrual';
 import { normalizeLeavePolicyCode } from './leave-policy-code';
-const pending: RequestStatus[] = ['PENDING_MANAGER', 'PENDING_HR'];
+const pending: RequestStatus[] = ['PENDING_APPROVAL'];
 const decimalNumber = (value: Prisma.Decimal | null | undefined) =>
   value === null || value === undefined ? null : value.toNumber();
 export function workingDates(
@@ -989,9 +989,7 @@ export class LeaveService {
               companyId: m.companyId,
               employeeId: { in: employeeIds },
               paid: true,
-              status: {
-                in: ['PENDING_MANAGER', 'PENDING_HR', 'PENDING_FINANCE'],
-              },
+              status: { in: pending },
               startDate: { gte: yearStart, lt: periodEnd },
             },
             _sum: { days: true },
@@ -1455,12 +1453,25 @@ export class LeaveService {
             409,
           );
         if (row.paid) await this.available(tx, row);
-        const status: RequestStatus =
+        const approvalStage =
           row.approval === 'NO_APPROVAL'
-            ? 'APPROVED'
+            ? null
             : row.approval === 'HR_ONLY'
-              ? 'PENDING_HR'
-              : 'PENDING_MANAGER';
+              ? 'HR'
+              : 'MANAGER';
+        const pendingApproverMembership =
+          approvalStage === 'MANAGER' && row.managerId
+            ? await tx.membership.findFirst({
+                where: {
+                  companyId: m.companyId,
+                  employeeId: row.managerId,
+                  active: true,
+                },
+                select: { id: true },
+              })
+            : null;
+        const status: RequestStatus =
+          row.approval === 'NO_APPROVAL' ? 'APPROVED' : 'PENDING_APPROVAL';
         const data = await tx.leaveRequest.update({
           where: { companyId_id: { companyId: m.companyId, id } },
           data: {
@@ -1470,11 +1481,14 @@ export class LeaveService {
             approval: row.approval,
             paid: row.paid,
             daySnapshot: current.daySnapshot,
+            approvalStage,
+            pendingApproverMembershipId: pendingApproverMembership?.id ?? null,
+            submittedAt: new Date(),
           },
         });
         if (status === 'APPROVED' && row.paid) await this.consume(tx, row);
         await this.event(tx, m, id, 'LEAVE_SUBMITTED', status);
-        if (status === 'PENDING_MANAGER' && row.managerId)
+        if (approvalStage === 'MANAGER' && row.managerId)
           await notifyApproversInTransaction(tx, {
             companyId: m.companyId,
             employeeId: row.managerId,
@@ -1487,7 +1501,7 @@ export class LeaveService {
             payload: { status, requestId: id },
             settingKey: 'leaveApplications',
           });
-        else if (status === 'PENDING_HR')
+        else if (approvalStage === 'HR')
           await notifyApproversInTransaction(tx, {
             companyId: m.companyId,
             roles: ['OWNER', 'HR'],
@@ -1518,16 +1532,25 @@ export class LeaveService {
         if (m.employeeId === row.employeeId)
           throw new ForbiddenException('You cannot approve your own request.');
         const allowed =
-          row.status === 'PENDING_MANAGER'
-            ? m.employeeId === row.managerId || privileged(m, ['OWNER'])
-            : privileged(m, ['OWNER', 'HR']);
+          privileged(m, ['OWNER']) ||
+          (row.approvalStage === 'MANAGER' &&
+            (m.employeeId === row.managerId ||
+              m.id === row.pendingApproverMembershipId)) ||
+          (row.approvalStage === 'HR' && privileged(m, ['HR'])) ||
+          (row.approvalStage === 'FINANCE' && privileged(m, ['FINANCE']));
         if (!allowed) throw new ForbiddenException();
         await this.unlocked(tx, row);
+        const nextStage =
+          d.decision === 'APPROVE' &&
+          row.approvalStage === 'MANAGER' &&
+          row.approval === 'MANAGER_HR'
+            ? 'HR'
+            : null;
         const status: RequestStatus =
           d.decision === 'REJECT'
             ? 'REJECTED'
-            : row.status === 'PENDING_MANAGER' && row.approval === 'MANAGER_HR'
-              ? 'PENDING_HR'
+            : nextStage
+              ? 'PENDING_APPROVAL'
               : 'APPROVED';
         if (status === 'APPROVED' && row.paid) {
           await this.available(tx, row);
@@ -1540,10 +1563,12 @@ export class LeaveService {
             decisionComment: d.comment,
             decidedBy: m.userId,
             decidedAt: new Date(),
+            approvalStage: nextStage,
+            pendingApproverMembershipId: null,
           },
         });
         await this.event(tx, m, id, 'LEAVE_' + d.decision, status, d.comment);
-        if (status === 'PENDING_HR')
+        if (nextStage === 'HR')
           await notifyApproversInTransaction(tx, {
             companyId: m.companyId,
             roles: ['OWNER', 'HR'],
@@ -1584,7 +1609,11 @@ export class LeaveService {
           await this.consume(tx, row, true);
         const data = await tx.leaveRequest.update({
           where: { companyId_id: { companyId: m.companyId, id } },
-          data: { status: 'CANCELLED' },
+          data: {
+            status: 'CANCELLED',
+            approvalStage: null,
+            pendingApproverMembershipId: null,
+          },
         });
         await this.event(tx, m, id, 'LEAVE_CANCELLED', 'CANCELLED');
         return { data };
@@ -1595,32 +1624,37 @@ export class LeaveService {
   async pending(m: Membership, q: LeaveApplicationQueryDto) {
     if (q.startDate && q.endDate && q.endDate < q.startDate)
       fail('INVALID_RANGE', 'End date precedes start date.', 400);
-    if (!m.employeeId && !privileged(m, ['OWNER', 'HR']))
+    if (!m.employeeId && !privileged(m, ['OWNER', 'HR', 'FINANCE']))
       return paginated([], 0, q, {
         summary: { statusCounts: makeStatusCounts(LEAVE_STATUS_VALUES) },
       });
+    const approverScope: Prisma.LeaveRequestWhereInput[] = [
+      { pendingApproverMembershipId: m.id },
+      ...(privileged(m, ['HR']) ? [{ approvalStage: 'HR' as const }] : []),
+      ...(privileged(m, ['FINANCE'])
+        ? [{ approvalStage: 'FINANCE' as const }]
+        : []),
+      ...(m.employeeId
+        ? [
+            {
+              approvalStage: 'MANAGER' as const,
+              OR: [{ managerId: m.employeeId }],
+            },
+          ]
+        : []),
+    ];
     const where: Prisma.LeaveRequestWhereInput = {
       companyId: m.companyId,
       ...(q.employeeId ? { employeeId: q.employeeId } : {}),
       ...(q.startDate ? { startDate: { gte: dateOnly(q.startDate) } } : {}),
       ...(q.endDate ? { endDate: { lte: dateOnly(q.endDate) } } : {}),
-      status: { in: pending },
+      status: 'PENDING_APPROVAL',
       ...(privileged(m, ['OWNER'])
         ? {}
         : {
-            OR: [
-              ...(privileged(m, ['HR'])
-                ? [{ status: 'PENDING_HR' as const }]
-                : []),
-              ...(m.employeeId
-                ? [
-                    {
-                      status: 'PENDING_MANAGER' as const,
-                      managerId: m.employeeId,
-                    },
-                  ]
-                : []),
-            ],
+            OR: approverScope.length
+              ? approverScope
+              : [{ id: '00000000-0000-0000-0000-000000000000' }],
           }),
     };
     const [data, total] = await this.db.$transaction([

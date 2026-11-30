@@ -279,7 +279,7 @@ export class ClaimsService {
         if (!row) throw new NotFoundException();
         const e = await selfEmployee(tx, m);
         if (row.employeeId !== e.id) throw new ForbiddenException();
-        if (row.status !== 'DRAFT')
+        if (row.status !== 'PENDING')
           fail('INVALID_STATE', 'Only draft claims can be edited.', 409);
         const type = await tx.claimType.findUnique({
           where: { companyId_id: { companyId: m.companyId, id: d.typeId } },
@@ -298,7 +298,7 @@ export class ClaimsService {
           where: { companyId_id: { companyId: m.companyId, id } },
           data: { ...d, date: dateOnly(d.date), managerId: e.managerId },
         });
-        await this.event(tx, m, id, 'CLAIM_DRAFT_UPDATED', 'DRAFT');
+        await this.event(tx, m, id, 'CLAIM_DRAFT_UPDATED', 'PENDING');
         return { data };
       },
       { isolationLevel: 'Serializable' },
@@ -333,7 +333,7 @@ export class ClaimsService {
             companyId: m.companyId,
           },
         });
-        await this.event(tx, m, data.id, 'CLAIM_DRAFT_CREATED', 'DRAFT');
+        await this.event(tx, m, data.id, 'CLAIM_DRAFT_CREATED', 'PENDING');
         return { data };
       },
       { isolationLevel: 'Serializable' },
@@ -356,22 +356,23 @@ export class ClaimsService {
     if (mode === 'pending')
       where = {
         ...where,
-        status: { in: ['PENDING_MANAGER', 'PENDING_FINANCE'] },
+        status: 'PENDING_APPROVAL',
         ...(privileged(m, ['OWNER'])
           ? {}
           : {
               OR: [
                 ...(privileged(m, ['FINANCE'])
-                  ? [{ status: 'PENDING_FINANCE' as const }]
+                  ? [{ approvalStage: 'FINANCE' as const }]
                   : []),
                 ...(m.employeeId
                   ? [
                       {
-                        status: 'PENDING_MANAGER' as const,
+                        approvalStage: 'MANAGER' as const,
                         managerId: m.employeeId,
                       },
                     ]
                   : []),
+                { pendingApproverMembershipId: m.id },
               ],
             }),
       };
@@ -455,7 +456,7 @@ export class ClaimsService {
         if (!row) throw new NotFoundException();
         const employee = await selfEmployee(tx, m);
         if (row.employeeId !== employee.id) throw new ForbiddenException();
-        if (row.status !== 'DRAFT')
+        if (row.status !== 'PENDING')
           fail('INVALID_STATE', 'Only draft claims can be submitted.', 409);
         const type = await tx.claimType.findUnique({
           where: { companyId_id: { companyId: m.companyId, id: row.typeId } },
@@ -495,10 +496,20 @@ export class ClaimsService {
             'MANAGER_REQUIRED',
             'Assign a reporting manager before submitting a claim.',
           );
+        const managerMembership = await tx.membership.findFirst({
+          where: {
+            companyId: m.companyId,
+            employeeId: employee.managerId,
+            active: true,
+          },
+          select: { id: true },
+        });
         const data = await tx.claim.update({
           where: { companyId_id: { companyId: m.companyId, id } },
           data: {
-            status: 'PENDING_MANAGER',
+            status: 'PENDING_APPROVAL',
+            approvalStage: 'MANAGER',
+            pendingApproverMembershipId: managerMembership?.id ?? null,
             managerId: employee.managerId,
             submittedAt: new Date(),
             policySnapshot: {
@@ -514,7 +525,7 @@ export class ClaimsService {
             },
           },
         });
-        await this.event(tx, m, id, 'CLAIM_SUBMITTED', 'PENDING_MANAGER');
+        await this.event(tx, m, id, 'CLAIM_SUBMITTED', 'PENDING_APPROVAL');
         await notifyApproversInTransaction(tx, {
           companyId: m.companyId,
           employeeId: data.managerId ?? undefined,
@@ -524,7 +535,11 @@ export class ClaimsService {
           dedupeKey: `CLAIM_APPROVAL_REQUIRED:${id}:MANAGER`,
           sourceType: 'CLAIM',
           sourceId: id,
-          payload: { status: 'PENDING_MANAGER', claimId: id },
+          payload: {
+            status: 'PENDING_APPROVAL',
+            approvalStage: 'MANAGER',
+            claimId: id,
+          },
           settingKey: 'claims',
         });
         return { data };
@@ -541,27 +556,39 @@ export class ClaimsService {
           where: { companyId_id: { companyId: m.companyId, id } },
         });
         if (!row) throw new NotFoundException();
-        if (!['PENDING_MANAGER', 'PENDING_FINANCE'].includes(row.status))
+        if (row.status !== 'PENDING_APPROVAL')
           fail('INVALID_STATE', 'Claim is not awaiting a decision.', 409);
         if (row.employeeId === m.employeeId)
           throw new ForbiddenException('You cannot approve your own claim.');
         const allowed =
-          row.status === 'PENDING_MANAGER'
-            ? m.employeeId === row.managerId || privileged(m, ['OWNER'])
-            : privileged(m, ['OWNER', 'FINANCE']);
+          row.approvalStage === 'MANAGER'
+            ? m.employeeId === row.managerId ||
+              m.id === row.pendingApproverMembershipId ||
+              privileged(m, ['OWNER'])
+            : row.approvalStage === 'FINANCE'
+              ? privileged(m, ['OWNER', 'FINANCE'])
+              : false;
         if (!allowed) throw new ForbiddenException();
         const status: RequestStatus =
           d.decision === 'REJECT'
             ? 'REJECTED'
-            : row.status === 'PENDING_MANAGER'
-              ? 'PENDING_FINANCE'
+            : row.approvalStage === 'MANAGER'
+              ? 'PENDING_APPROVAL'
               : 'APPROVED';
+        const approvalStage =
+          status === 'PENDING_APPROVAL' ? ('FINANCE' as const) : null;
         const data = await tx.claim.update({
           where: { companyId_id: { companyId: m.companyId, id } },
-          data: { status, decisionComment: d.comment, decidedBy: m.userId },
+          data: {
+            status,
+            approvalStage,
+            pendingApproverMembershipId: null,
+            decisionComment: d.comment,
+            decidedBy: m.userId,
+          },
         });
         await this.event(tx, m, id, 'CLAIM_' + d.decision, status, d.comment);
-        if (status === 'PENDING_FINANCE')
+        if (status === 'PENDING_APPROVAL' && approvalStage === 'FINANCE')
           await notifyApproversInTransaction(tx, {
             companyId: m.companyId,
             roles: ['OWNER', 'FINANCE'],
@@ -571,7 +598,7 @@ export class ClaimsService {
             dedupeKey: `CLAIM_APPROVAL_REQUIRED:${id}:FINANCE`,
             sourceType: 'CLAIM',
             sourceId: id,
-            payload: { status, claimId: id },
+            payload: { status, approvalStage, claimId: id },
             settingKey: 'claims',
           });
         return { data };
@@ -589,9 +616,7 @@ export class ClaimsService {
         if (!row) throw new NotFoundException();
         if (row.employeeId !== (await selfEmployee(tx, m)).id)
           throw new ForbiddenException();
-        if (
-          !['DRAFT', 'PENDING_MANAGER', 'PENDING_FINANCE'].includes(row.status)
-        )
+        if (!['PENDING', 'PENDING_APPROVAL'].includes(row.status))
           fail(
             'INVALID_STATE',
             'Only unapproved claims may be cancelled.',
@@ -599,7 +624,11 @@ export class ClaimsService {
           );
         const data = await tx.claim.update({
           where: { companyId_id: { companyId: m.companyId, id } },
-          data: { status: 'CANCELLED' },
+          data: {
+            status: 'CANCELLED',
+            approvalStage: null,
+            pendingApproverMembershipId: null,
+          },
         });
         await this.event(tx, m, id, 'CLAIM_CANCELLED', 'CANCELLED');
         return { data };
