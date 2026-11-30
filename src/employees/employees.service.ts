@@ -25,6 +25,7 @@ import {
 import { makeStatusCounts } from '../common/status-summary';
 import { csv } from '../reports/reports.utils';
 import { syncEmployeeLeaveEntitlements } from '../leave/leave-accrual';
+import { normalizeLeavePolicyCodes } from '../leave/leave-policy-code';
 
 @Injectable()
 export class EmployeesService {
@@ -40,8 +41,18 @@ export class EmployeesService {
     //   .slice(0, 2)
     //   .map((part) => part[0]?.toUpperCase() ?? '')
     //   .join('');
+    const employee = row as T & { leavePolicyCodes?: unknown };
     return {
       ...row,
+      ...(Array.isArray(employee.leavePolicyCodes)
+        ? {
+            leavePolicyCodes: normalizeLeavePolicyCodes(
+              employee.leavePolicyCodes.filter(
+                (code): code is string => typeof code === 'string',
+              ),
+            ),
+          }
+        : {}),
     };
   }
   private async validateReferences(
@@ -590,6 +601,7 @@ export class EmployeesService {
           basicSalary,
           scheduleId: ignoredScheduleId,
           workingSchedule,
+          leavePolicyCodes,
           ...rest
         } = dto;
         void ignoredScheduleId;
@@ -598,6 +610,11 @@ export class EmployeesService {
           data: {
             ...rest,
             companyId,
+            ...(leavePolicyCodes !== undefined
+              ? {
+                  leavePolicyCodes: normalizeLeavePolicyCodes(leavePolicyCodes),
+                }
+              : {}),
             scheduleId: defaultScheduleId,
             joinedDate: joined,
             ...(dateOfBirth !== undefined
@@ -715,6 +732,7 @@ export class EmployeesService {
       medicalLeaveEntitlement,
       basicSalary,
       workingSchedule,
+      leavePolicyCodes,
       ...rest
     } = dto;
 
@@ -730,6 +748,9 @@ export class EmployeesService {
         where: { companyId_id: { companyId, id } },
         data: {
           ...rest,
+          ...(leavePolicyCodes !== undefined
+            ? { leavePolicyCodes: normalizeLeavePolicyCodes(leavePolicyCodes) }
+            : {}),
           ...(joinedDate !== undefined
             ? {
                 joinedDate: joinedDate

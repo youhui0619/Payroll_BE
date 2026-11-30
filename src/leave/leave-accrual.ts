@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { normalizeLeavePolicyCode } from './leave-policy-code';
 
 type Policy = {
   code?: string;
@@ -50,10 +51,13 @@ export function eligibleForPolicy(policy: Policy, employee: Employee) {
   const assignedCodes = Array.isArray(employee.leavePolicyCodes)
     ? employee.leavePolicyCodes
         .filter((value): value is string => typeof value === 'string')
-        .map((value) => value.trim().toUpperCase())
+        .map(normalizeLeavePolicyCode)
     : [];
   if (Array.isArray(employee.leavePolicyCodes)) {
-    if (!policy.code || !assignedCodes.includes(policy.code.toUpperCase()))
+    if (
+      !policy.code ||
+      !assignedCodes.includes(normalizeLeavePolicyCode(policy.code))
+    )
       return false;
   }
 
@@ -99,7 +103,7 @@ function jsonValueForCode(
 
 function employeePolicy(policy: Policy, employee: Employee): Policy {
   if (!policy.code) return policy;
-  const code = policy.code.toUpperCase();
+  const code = normalizeLeavePolicyCode(policy.code);
   const employeeSettingsAllowed =
     policy.allowEmployeeSpecificSettings !== false;
   const entitlementOverride = employeeSettingsAllowed

@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -48,6 +49,7 @@ import {
   carryForwardDays,
   syncCompanyLeaveEntitlements,
 } from './leave-accrual';
+import { normalizeLeavePolicyCode } from './leave-policy-code';
 const pending: RequestStatus[] = ['PENDING_MANAGER', 'PENDING_HR'];
 const decimalNumber = (value: Prisma.Decimal | null | undefined) =>
   value === null || value === undefined ? null : value.toNumber();
@@ -313,6 +315,7 @@ export class LeaveService {
 
   private policyValues(d: UpdateLeavePolicyDto) {
     const {
+      code,
       effectiveFrom,
       effectiveTo,
       serviceEntitlementTiers,
@@ -329,6 +332,7 @@ export class LeaveService {
     } = d;
     return {
       ...rest,
+      ...(code !== undefined ? { code: normalizeLeavePolicyCode(code) } : {}),
       ...(paid !== undefined || leaveType !== undefined
         ? { paid: leaveType ? leaveType === 'PAID' : paid }
         : {}),
@@ -388,6 +392,20 @@ export class LeaveService {
     if (effectiveTo && effectiveTo < effectiveFrom)
       fail('INVALID_DATES', 'Policy end precedes start.');
     return this.db.$transaction(async (tx) => {
+      if (d.code !== undefined) {
+        const code = normalizeLeavePolicyCode(d.code);
+        if (!code) fail('INVALID_POLICY_CODE', 'Policy code cannot be blank.');
+        const duplicate = await tx.leavePolicy.findFirst({
+          where: {
+            companyId: m.companyId,
+            id: { not: id },
+            code: { equals: code, mode: 'insensitive' },
+          },
+          select: { id: true },
+        });
+        if (duplicate)
+          throw new ConflictException('Leave policy code already exists.');
+      }
       const data = await tx.leavePolicy.update({
         where: { companyId_id: { companyId: m.companyId, id } },
         data: this.policyValues(d),
@@ -430,14 +448,25 @@ export class LeaveService {
   async createPolicy(m: Membership, d: LeavePolicyDto) {
     if (d.effectiveTo && d.effectiveTo < d.effectiveFrom)
       fail('INVALID_DATES', 'Policy end precedes start.');
+    const code = normalizeLeavePolicyCode(d.code);
+    if (!code) fail('INVALID_POLICY_CODE', 'Policy code cannot be blank.');
     return this.db.$transaction(async (tx) => {
+      const duplicate = await tx.leavePolicy.findFirst({
+        where: {
+          companyId: m.companyId,
+          code: { equals: code, mode: 'insensitive' },
+        },
+        select: { id: true },
+      });
+      if (duplicate)
+        throw new ConflictException('Leave policy code already exists.');
       const paid = d.leaveType ? d.leaveType === 'PAID' : d.paid;
       const approval = d.approval ?? d.approvalOverflow;
       const noticeDays = d.minimumAdvanceNotice ?? d.noticeDays;
       const data = await tx.leavePolicy.create({
         data: {
           companyId: m.companyId,
-          code: d.code,
+          code,
           name: d.name,
           active: d.active ?? true,
           ...(d.description !== undefined
@@ -512,6 +541,7 @@ export class LeaveService {
 
   private policyView<
     T extends {
+      code: string;
       active: boolean;
       paid: boolean;
       noticeDays: number;
@@ -522,6 +552,7 @@ export class LeaveService {
   >(data: T) {
     return {
       ...data,
+      code: normalizeLeavePolicyCode(data.code),
       defaultEntitlement: decimalNumber(data.defaultEntitlement),
       maximumCarryForward: decimalNumber(data.maximumCarryForward),
       leaveType: data.paid ? 'PAID' : 'UNPAID',
@@ -758,24 +789,37 @@ export class LeaveService {
         const policies = await tx.leavePolicy.findMany({
           where: {
             companyId: m.companyId,
-            ...(selectedPolicyCodes !== null
-              ? { code: { in: selectedPolicyCodes } }
-              : {}),
-            OR: [
+            AND: [
+              selectedPolicyCodes === null
+                ? {}
+                : selectedPolicyCodes.length
+                  ? {
+                      OR: selectedPolicyCodes.map((code) => ({
+                        code: { equals: code, mode: 'insensitive' as const },
+                      })),
+                    }
+                  : { code: { in: [] } },
               {
-                active: true,
-                effectiveFrom: { lt: next },
-                OR: [{ effectiveTo: null }, { effectiveTo: { gte: start } }],
-              },
-              { ledger: { some: { employeeId: e.id, year } } },
-              {
-                requests: {
-                  some: {
-                    employeeId: e.id,
-                    startDate: { gte: start, lt: next },
-                    status: { in: pending },
+                OR: [
+                  {
+                    active: true,
+                    effectiveFrom: { lt: next },
+                    OR: [
+                      { effectiveTo: null },
+                      { effectiveTo: { gte: start } },
+                    ],
                   },
-                },
+                  { ledger: { some: { employeeId: e.id, year } } },
+                  {
+                    requests: {
+                      some: {
+                        employeeId: e.id,
+                        startDate: { gte: start, lt: next },
+                        status: { in: pending },
+                      },
+                    },
+                  },
+                ],
               },
             ],
           },
@@ -815,13 +859,21 @@ export class LeaveService {
             new Prisma.Decimal(row._sum.days ?? 0),
           ]),
         );
+        const uniquePolicies = policies.filter((policy, index, all) => {
+          const code = normalizeLeavePolicyCode(policy.code);
+          return (
+            all.findIndex(
+              (candidate) => normalizeLeavePolicyCode(candidate.code) === code,
+            ) === index
+          );
+        });
         return {
-          data: policies.map((policy) => {
+          data: uniquePolicies.map((policy) => {
             const balance = balances.get(policy.id) ?? new Prisma.Decimal(0),
               held = reserved.get(policy.id) ?? new Prisma.Decimal(0);
             return {
               policyId: policy.id,
-              code: policy.code,
+              code: normalizeLeavePolicyCode(policy.code),
               name: policy.name,
               year,
               paid: policy.paid,
@@ -981,7 +1033,7 @@ export class LeaveService {
     );
     const policyMeta = policies.map((policy) => ({
       id: policy.id,
-      code: policy.code,
+      code: normalizeLeavePolicyCode(policy.code),
       name: policy.name,
       paid: policy.paid,
       active: policy.active,
@@ -1015,10 +1067,10 @@ export class LeaveService {
             : new Prisma.Decimal(0);
           const balance = entitled.minus(used);
           return [
-            policy.code,
+            normalizeLeavePolicyCode(policy.code),
             {
               policyId: policy.id,
-              code: policy.code,
+              code: normalizeLeavePolicyCode(policy.code),
               name: policy.name,
               year,
               paid: policy.paid,
@@ -1127,11 +1179,11 @@ export class LeaveService {
       schedule.workingDays,
       holidays.filter(
         (h) =>
-          (!(h.regions?.length ? h.regions : h.states).length ||
-            (location &&
-              (h.regions?.length ? h.regions : h.states).includes(
-                location.state,
-              ))),
+          !(h.regions?.length ? h.regions : h.states).length ||
+          (location &&
+            (h.regions?.length ? h.regions : h.states).includes(
+              location.state,
+            )),
       ),
     );
     const days = dates.length;
