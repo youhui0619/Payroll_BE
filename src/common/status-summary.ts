@@ -11,6 +11,17 @@ export const REQUEST_STATUS_VALUES = [
   'PAID',
 ] as const;
 
+export const LEAVE_STATUS_VALUES = [
+  'PENDING',
+  'PENDING_MANAGER',
+  'PENDING_HR',
+  'PENDING_FINANCE',
+  'APPROVED',
+  'REJECTED',
+  'CANCELLED',
+  'PAID',
+] as const;
+
 export const PAYROLL_STATUS_VALUES = [
   'DRAFT',
   'CALCULATED',

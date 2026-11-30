@@ -480,6 +480,7 @@ model AttendanceAdjustmentEvent {
 
 enum RequestStatus {
   DRAFT
+  PENDING
   PENDING_MANAGER
   PENDING_HR
   PENDING_FINANCE
@@ -542,7 +543,7 @@ model LeaveRequest {
   days            Decimal       @db.Decimal(7, 2)
   daySnapshot     Json?
   reason          String
-  status          RequestStatus @default(DRAFT)
+  status          RequestStatus @default(PENDING)
   managerId       String?       @db.Uuid
   approval        LeaveApproval
   paid            Boolean

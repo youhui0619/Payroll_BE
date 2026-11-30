@@ -128,7 +128,7 @@ export class FilesService {
               },
             },
           });
-          if (!leave || leave.status !== 'DRAFT')
+          if (!leave || leave.status !== 'PENDING')
             fail(
               'ATTACHMENT_LOCKED',
               'Submitted leave documents must be retained.',
@@ -246,7 +246,7 @@ export class FilesService {
                 id: d.leaveRequestId,
                 companyId: m.companyId,
                 employeeId: employeeId as string,
-                status: 'DRAFT',
+                status: 'PENDING',
               },
             });
             if (!leave)

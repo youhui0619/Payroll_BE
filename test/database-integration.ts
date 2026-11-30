@@ -1454,7 +1454,7 @@ async function main() {
         startDate: date,
         endDate: date,
         halfDay: false,
-        reason: 'Stale draft',
+        reason: 'Stale pending application',
       })
     ).data;
     await db.leavePolicy.update({
@@ -1465,7 +1465,7 @@ async function main() {
     assert.equal(
       (await db.leaveRequest.findUniqueOrThrow({ where: { id: stale.id } }))
         .status,
-      'DRAFT',
+      'PENDING',
     );
     await assert.rejects(() =>
       leave.grant(owner, {

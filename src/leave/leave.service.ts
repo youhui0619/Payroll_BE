@@ -30,8 +30,8 @@ import {
 } from '../notifications/notifications.service';
 import {
   ACTIVE_STATUS_VALUES,
+  LEAVE_STATUS_VALUES,
   makeStatusCounts,
-  REQUEST_STATUS_VALUES,
 } from '../common/status-summary';
 import {
   GrantDto,
@@ -231,8 +231,8 @@ export class LeaveService {
         if (!row) throw new NotFoundException();
         if (row.employeeId !== (await selfEmployee(tx, m)).id)
           throw new ForbiddenException();
-        if (row.status !== 'DRAFT')
-          fail('INVALID_STATE', 'Only draft leave can be edited.', 409);
+        if (row.status !== 'PENDING')
+          fail('INVALID_STATE', 'Only pending leave can be edited.', 409);
         const { employee, policy, start, end, days } = await this.eligibility(
           tx,
           m,
@@ -253,7 +253,7 @@ export class LeaveService {
             paid: policy.paid,
           },
         });
-        await this.event(tx, m, id, 'LEAVE_DRAFT_UPDATED', 'DRAFT');
+        await this.event(tx, m, id, 'LEAVE_DRAFT_UPDATED', 'PENDING');
         return { data };
       },
       { isolationLevel: 'Serializable' },
@@ -1035,8 +1035,8 @@ export class LeaveService {
       ),
     );
     const statusCounts = makeStatusCounts(
-      REQUEST_STATUS_VALUES,
-      REQUEST_STATUS_VALUES.map(
+      LEAVE_STATUS_VALUES,
+      LEAVE_STATUS_VALUES.map(
         (status) =>
           statusRows.find((row) => row.status === status)?._count._all ?? 0,
       ),
@@ -1259,9 +1259,10 @@ export class LeaveService {
             managerId: employee.managerId,
             approval: policy.approval,
             paid: policy.paid,
+            status: 'PENDING',
           },
         });
-        await this.event(tx, m, data.id, 'LEAVE_DRAFT_CREATED', 'DRAFT');
+        await this.event(tx, m, data.id, 'LEAVE_DRAFT_CREATED', 'PENDING');
         return { data };
       },
       { isolationLevel: 'Serializable' },
@@ -1318,7 +1319,7 @@ export class LeaveService {
       this.db.leaveRequest.count({ where }),
     ]);
     const statusCountValues = await Promise.all(
-      REQUEST_STATUS_VALUES.map((status) =>
+      LEAVE_STATUS_VALUES.map((status) =>
         this.db.leaveRequest.count({ where: { ...where, status } }),
       ),
     );
@@ -1329,7 +1330,7 @@ export class LeaveService {
       {
         summary: {
           statusCounts: makeStatusCounts(
-            REQUEST_STATUS_VALUES,
+            LEAVE_STATUS_VALUES,
             statusCountValues,
           ),
         },
@@ -1416,8 +1417,8 @@ export class LeaveService {
         if (!row) throw new NotFoundException();
         if (row.employeeId !== (await selfEmployee(tx, m)).id)
           throw new ForbiddenException();
-        if (row.status !== 'DRAFT')
-          fail('INVALID_STATE', 'Only drafts can be submitted.', 409);
+        if (row.status !== 'PENDING')
+          fail('INVALID_STATE', 'Only pending leave can be submitted.', 409);
         await this.unlocked(tx, row);
         const current = await this.eligibility(tx, m, {
           policyId: row.policyId,
@@ -1566,7 +1567,7 @@ export class LeaveService {
         mayRead(m, row.employeeId);
         if (['CANCELLED', 'REJECTED'].includes(row.status))
           fail('INVALID_STATE', 'Request cannot be cancelled.', 409);
-        if (row.status !== 'DRAFT') await this.unlocked(tx, row);
+        if (row.status !== 'PENDING') await this.unlocked(tx, row);
         const company = await tx.company.findUniqueOrThrow({
           where: { id: m.companyId },
         });
@@ -1590,7 +1591,7 @@ export class LeaveService {
   async pending(m: Membership, q: PageDto) {
     if (!m.employeeId && !privileged(m, ['OWNER', 'HR']))
       return paginated([], 0, q, {
-        summary: { statusCounts: makeStatusCounts(REQUEST_STATUS_VALUES) },
+        summary: { statusCounts: makeStatusCounts(LEAVE_STATUS_VALUES) },
       });
     const where: Prisma.LeaveRequestWhereInput = {
       companyId: m.companyId,
@@ -1630,7 +1631,7 @@ export class LeaveService {
       this.db.leaveRequest.count({ where }),
     ]);
     const statusCountValues = await Promise.all(
-      REQUEST_STATUS_VALUES.map((status) =>
+      LEAVE_STATUS_VALUES.map((status) =>
         this.db.leaveRequest.count({ where: { ...where, status } }),
       ),
     );
@@ -1641,7 +1642,7 @@ export class LeaveService {
       {
         summary: {
           statusCounts: makeStatusCounts(
-            REQUEST_STATUS_VALUES,
+            LEAVE_STATUS_VALUES,
             statusCountValues,
           ),
         },

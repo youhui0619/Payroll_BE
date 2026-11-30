@@ -120,7 +120,8 @@ export class LeaveController {
   }
   @Patch('applications/:id')
   @ApiOperation({
-    summary: 'Replace an employee-owned draft; eligibility is recalculated.',
+    summary:
+      'Update an employee-owned pending application; eligibility is recalculated.',
   })
   edit(
     @Req() r: TenantRequest,
@@ -158,7 +159,7 @@ export class LeaveController {
     summary:
       'Submit leave and freeze eligible working dates for approval and payroll',
     description:
-      'Saves daySnapshot with version, schedule, location and date/quantity rows. Submission, decisions and non-draft cancellation cannot affect calculated/finalized payroll months.',
+      'Saves daySnapshot with version, schedule, location and date/quantity rows. Submission, decisions and non-pending cancellation cannot affect calculated/finalized payroll months.',
   })
   submit(@Req() r: TenantRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.submit(r.membership, id);
