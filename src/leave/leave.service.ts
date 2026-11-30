@@ -192,7 +192,17 @@ export class LeaveService {
     const data = await this.db.leaveRequest.findUnique({
       where: { companyId_id: { companyId: m.companyId, id } },
       include: {
-        employee: { select: { id: true, employeeNo: true, name: true } },
+        employee: {
+          select: {
+            id: true,
+            employeeNo: true,
+            name: true,
+            department: { select: { id: true, code: true, name: true } },
+            position: {
+              select: { id: true, code: true, title: true, jobLevel: true },
+            },
+          },
+        },
         policy: true,
         events: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
         files: {
