@@ -6,6 +6,7 @@ import {
   type EmploymentType,
 } from '../src/workforce/employment-types';
 import { accrualDays } from '../src/leave/leave-accrual';
+import { provisionStatutoryRules } from '../src/payroll/statutory-rules.provision';
 
 const day = (value: string) => new Date(`${value}T00:00:00.000Z`);
 
@@ -150,6 +151,8 @@ async function seed() {
       const company = await tx.company.findUniqueOrThrow({
         where: { id: companyId },
       });
+
+      await provisionStatutoryRules(tx, company.id);
       const departmentRows = [
         {
           code: 'CORP',

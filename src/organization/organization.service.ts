@@ -5,6 +5,14 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { Database } from '../database.module';
+
+/*
+ * FUTURE COMPANY-ONBOARDING HOOK:
+ * When runtime company creation is added, call
+ * provisionStatutoryRules(tx, company.id) in that creation transaction.
+ * It is intentionally not wired here because this service currently has no
+ * company-create method; prisma/seed.ts is the current provisioning caller.
+ */
 import { paginated } from '../common/page.dto';
 import {
   ACTIVE_STATUS_VALUES,
