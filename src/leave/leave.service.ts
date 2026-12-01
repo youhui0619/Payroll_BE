@@ -51,6 +51,10 @@ import {
 } from './leave-accrual';
 import { normalizeLeavePolicyCode } from './leave-policy-code';
 const pending: RequestStatus[] = ['PENDING_APPROVAL'];
+const defaultPendingListStatuses: RequestStatus[] = [
+  'PENDING',
+  'PENDING_APPROVAL',
+];
 const decimalNumber = (value: Prisma.Decimal | null | undefined) =>
   value === null || value === undefined ? null : value.toNumber();
 export function workingDates(
@@ -1648,7 +1652,9 @@ export class LeaveService {
       ...(q.employeeId ? { employeeId: q.employeeId } : {}),
       ...(q.startDate ? { startDate: { gte: dateOnly(q.startDate) } } : {}),
       ...(q.endDate ? { endDate: { lte: dateOnly(q.endDate) } } : {}),
-      status: 'PENDING_APPROVAL',
+      status: {
+        in: q.statuses?.length ? q.statuses : defaultPendingListStatuses,
+      },
       ...(privileged(m, ['OWNER'])
         ? {}
         : {

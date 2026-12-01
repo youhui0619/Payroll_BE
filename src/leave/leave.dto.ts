@@ -16,7 +16,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { LeaveApproval } from '@prisma/client';
+import { LeaveApproval, RequestStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
 import { Transform } from 'class-transformer';
 import { PageDto } from '../common/page.dto';
@@ -121,6 +121,23 @@ export class LeaveBalanceResponseDto {
 }
 
 export class LeaveApplicationQueryDto extends PageDto {
+  @ApiPropertyOptional({
+    enum: RequestStatus,
+    isArray: true,
+    description:
+      'Filter by one or more request statuses. Repeated and comma-separated values are accepted.',
+  })
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === '' || value === undefined || value === null) return undefined;
+    const values = Array.isArray(value) ? value : [value];
+    const statuses = values.flatMap((item) => String(item).split(','));
+    return statuses.map((status) => status.trim()).filter(Boolean);
+  })
+  @IsArray()
+  @IsEnum(RequestStatus, { each: true })
+  statuses?: RequestStatus[];
+
   @ApiPropertyOptional({ format: 'uuid' })
   @IsOptional()
   @Transform(emptyStringAsUndefined)

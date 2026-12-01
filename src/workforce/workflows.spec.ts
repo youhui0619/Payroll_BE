@@ -368,6 +368,45 @@ describe('leave balances and decisions', () => {
     });
   });
 
+  it('lists draft and approval-pending requests by default', async () => {
+    const db = database();
+    db.leaveRequest.findMany.mockResolvedValue([]);
+    db.leaveRequest.count.mockResolvedValue(0);
+
+    await new LeaveService(db).pending(
+      { ...member, roles: ['OWNER'] },
+      { page: 1, pageSize: 20 },
+    );
+
+    expect(db.leaveRequest.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          companyId: 'company',
+          status: { in: ['PENDING', 'PENDING_APPROVAL'] },
+        }),
+      }),
+    );
+  });
+
+  it('uses statuses supplied by the pending-list caller', async () => {
+    const db = database();
+    db.leaveRequest.findMany.mockResolvedValue([]);
+    db.leaveRequest.count.mockResolvedValue(0);
+
+    await new LeaveService(db).pending(
+      { ...member, roles: ['OWNER'] },
+      { page: 1, pageSize: 20, statuses: ['APPROVED', 'REJECTED'] },
+    );
+
+    expect(db.leaveRequest.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: { in: ['APPROVED', 'REJECTED'] },
+        }),
+      }),
+    );
+  });
+
   it('returns only the leave policies selected for the employee', async () => {
     const db = database();
     db.employee.findFirst.mockResolvedValue({
