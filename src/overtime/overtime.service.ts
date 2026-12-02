@@ -55,6 +55,69 @@ function scanAccepted(status: string) {
 export class OvertimeService {
   constructor(private db: Database) {}
 
+  private async approvalData(
+    tx: Prisma.TransactionClient,
+    m: Membership,
+    employee: { id: string; managerId: string | null },
+  ) {
+    const manager = employee.managerId
+      ? await tx.employee.findFirst({
+          where: {
+            companyId: m.companyId,
+            id: employee.managerId,
+            active: true,
+          },
+          select: { id: true },
+        })
+      : null;
+    const submittedAt = new Date();
+
+    if (manager) {
+      const managerMembership = await tx.membership.findFirst({
+        where: {
+          companyId: m.companyId,
+          employeeId: manager.id,
+          active: true,
+        },
+        select: { id: true },
+      });
+      return {
+        status: RequestStatus.PENDING_APPROVAL,
+        approvalStage: 'MANAGER' as const,
+        pendingApproverMembershipId: managerMembership?.id ?? null,
+        submittedAt,
+        decisionComment: null,
+        decidedBy: null,
+        decidedAt: null,
+      };
+    }
+
+    const creatingForAnotherEmployee =
+      m.employeeId !== employee.id && privileged(m, ['OWNER', 'HR']);
+    if (creatingForAnotherEmployee) {
+      return {
+        status: RequestStatus.APPROVED,
+        approvalStage: null,
+        pendingApproverMembershipId: null,
+        submittedAt,
+        decisionComment:
+          'Auto-approved: created by HR or owner for an employee without an active reporting manager.',
+        decidedBy: m.userId,
+        decidedAt: submittedAt,
+      };
+    }
+
+    return {
+      status: RequestStatus.PENDING_APPROVAL,
+      approvalStage: 'HR' as const,
+      pendingApproverMembershipId: null,
+      submittedAt,
+      decisionComment: null,
+      decidedBy: null,
+      decidedAt: null,
+    };
+  }
+
   private async resolveEmployee(
     tx: Prisma.TransactionClient,
     m: Membership,
@@ -258,11 +321,30 @@ export class OvertimeService {
     return this.db.$transaction(
       async (tx) => {
         const values = await this.values(tx, m, d);
+        const employee = await tx.employee.findFirst({
+          where: {
+            companyId: m.companyId,
+            id: values.employeeId,
+            active: true,
+          },
+          select: { id: true, managerId: true },
+        });
+        if (!employee)
+          throw new NotFoundException('Active employee not found.');
+        const approval = await this.approvalData(tx, m, employee);
         const data = await tx.overtimeRequest.create({
-          data: { ...values, companyId: m.companyId },
+          data: { ...values, ...approval, companyId: m.companyId },
           include: this.include,
         });
-        await audit(tx, m, 'OVERTIME_DRAFT_CREATED', data.id);
+        await audit(
+          tx,
+          m,
+          approval.status === RequestStatus.APPROVED
+            ? 'OVERTIME_AUTO_APPROVED'
+            : 'OVERTIME_SUBMITTED',
+          data.id,
+          { status: approval.status, approvalStage: approval.approvalStage },
+        );
         return { data: this.serialize(data) };
       },
       { isolationLevel: 'Serializable' },
@@ -331,11 +413,13 @@ export class OvertimeService {
       where = {
         ...where,
         status: 'PENDING_APPROVAL',
-        approvalStage: 'MANAGER',
         ...(privileged(m, ['OWNER', 'HR'])
           ? {}
           : m.employeeId
-            ? { employee: { managerId: m.employeeId } }
+            ? {
+                approvalStage: 'MANAGER',
+                employee: { managerId: m.employeeId },
+              }
             : { id: '__none__' }),
       };
     }
@@ -440,23 +524,6 @@ export class OvertimeService {
             'Only draft overtime requests can be submitted.',
             409,
           );
-        if (!row.employee.managerId)
-          fail(
-            'MANAGER_REQUIRED',
-            'Assign a reporting manager before submitting.',
-          );
-        const manager = await tx.employee.findFirst({
-          where: {
-            companyId: m.companyId,
-            id: row.employee.managerId,
-            active: true,
-          },
-        });
-        if (!manager)
-          fail(
-            'MANAGER_REQUIRED',
-            'Assign an active reporting manager before submitting.',
-          );
         const files = await tx.storedFile.findMany({
           where: {
             companyId: m.companyId,
@@ -477,25 +544,21 @@ export class OvertimeService {
             'All supporting documents must pass scanning before submission.',
             409,
           );
-        const managerMembership = await tx.membership.findFirst({
-          where: {
-            companyId: m.companyId,
-            employeeId: row.employee.managerId,
-            active: true,
-          },
-          select: { id: true },
-        });
+        const approval = await this.approvalData(tx, m, row.employee);
         const data = await tx.overtimeRequest.update({
           where: { companyId_id: { companyId: m.companyId, id } },
-          data: {
-            status: 'PENDING_APPROVAL',
-            approvalStage: 'MANAGER',
-            pendingApproverMembershipId: managerMembership?.id ?? null,
-            submittedAt: new Date(),
-          },
+          data: approval,
           include: this.include,
         });
-        await audit(tx, m, 'OVERTIME_SUBMITTED', id);
+        await audit(
+          tx,
+          m,
+          approval.status === RequestStatus.APPROVED
+            ? 'OVERTIME_AUTO_APPROVED'
+            : 'OVERTIME_SUBMITTED',
+          id,
+          { status: approval.status, approvalStage: approval.approvalStage },
+        );
         return { data: this.serialize(data) };
       },
       { isolationLevel: 'Serializable' },
@@ -511,16 +574,37 @@ export class OvertimeService {
           include: { employee: true },
         });
         if (!row) throw new NotFoundException();
+        const createdByActor = await tx.auditEvent.findFirst({
+          where: {
+            companyId: m.companyId,
+            resourceId: id,
+            actorId: m.userId,
+            action: {
+              in: [
+                'OVERTIME_DRAFT_CREATED',
+                'OVERTIME_SUBMITTED',
+                'OVERTIME_AUTO_APPROVED',
+              ],
+            },
+          },
+          select: { id: true },
+        });
+        if (createdByActor)
+          throw new ForbiddenException(
+            'You cannot approve an overtime request that you created.',
+          );
         if (
           row.status !== 'PENDING_APPROVAL' ||
-          row.approvalStage !== 'MANAGER'
+          !['MANAGER', 'HR'].includes(row.approvalStage ?? '')
         )
           fail('INVALID_STATE', 'Overtime is not awaiting a decision.', 409);
         if (row.employeeId === m.employeeId)
           throw new ForbiddenException('You cannot approve your own overtime.');
         const allowed =
-          privileged(m, ['OWNER', 'HR']) ||
-          (!!m.employeeId && m.employeeId === row.employee.managerId);
+          row.approvalStage === 'HR'
+            ? privileged(m, ['OWNER', 'HR'])
+            : privileged(m, ['OWNER', 'HR']) ||
+              (!!m.employeeId && m.employeeId === row.employee.managerId);
         if (!allowed) throw new ForbiddenException();
         const status: RequestStatus =
           d.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';

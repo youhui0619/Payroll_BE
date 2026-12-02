@@ -13,6 +13,7 @@ const membership = {
 function database() {
   const db: any = {
     employee: { findFirst: jest.fn() },
+    membership: { findFirst: jest.fn() },
     payrollSettings: { findUnique: jest.fn() },
     overtimeRequest: {
       create: jest.fn(),
@@ -20,7 +21,7 @@ function database() {
       update: jest.fn(),
     },
     storedFile: { findMany: jest.fn() },
-    auditEvent: { create: jest.fn() },
+    auditEvent: { create: jest.fn(), findFirst: jest.fn() },
     $transaction: jest.fn(),
   };
   db.$transaction.mockImplementation((callback: (tx: any) => unknown) =>
@@ -43,6 +44,7 @@ describe('OvertimeService', () => {
       normalWorkingDayMultiplier: new Prisma.Decimal('1.5'),
       normalWorkingDayEarningCode: 'OT',
     });
+    db.membership.findFirst.mockResolvedValue({ id: 'manager-membership' });
     db.overtimeRequest.create.mockImplementation(({ data }: any) => ({
       ...data,
       employee: {
@@ -72,6 +74,9 @@ describe('OvertimeService', () => {
           netMinutes: 150,
           earningCode: 'OT',
           hourlyRateMultiplier: expect.any(Prisma.Decimal),
+          status: 'PENDING_APPROVAL',
+          approvalStage: 'MANAGER',
+          pendingApproverMembershipId: 'manager-membership',
         }),
       }),
     );
@@ -86,6 +91,111 @@ describe('OvertimeService', () => {
     );
     expect(result.data).not.toHaveProperty('employeeName');
     expect(result.data).not.toHaveProperty('departmentName');
+  });
+
+  it('auto-approves when HR creates for another employee without a manager', async () => {
+    const db = database();
+    db.employee.findFirst.mockResolvedValue({
+      id: 'employee',
+      joinedDate: new Date('2026-01-01T00:00:00.000Z'),
+      departmentId: 'department',
+      managerId: null,
+      department: { id: 'department', name: 'Operations' },
+    });
+    db.payrollSettings.findUnique.mockResolvedValue({
+      normalWorkingDayMultiplier: new Prisma.Decimal('1.5'),
+      normalWorkingDayEarningCode: 'OT',
+    });
+    db.overtimeRequest.create.mockImplementation(({ data }: any) => ({
+      id: 'overtime',
+      ...data,
+      employee: { id: 'employee', managerId: null },
+      department: null,
+      files: [],
+    }));
+
+    const result = await new OvertimeService(db).create(
+      {
+        ...membership,
+        userId: 'hr-user',
+        employeeId: 'hr-employee',
+        roles: ['HR'],
+      },
+      {
+        employeeId: 'employee',
+        requestDate: '2026-10-05',
+        overtimeDate: '2026-10-03',
+        overtimeType: 'NORMAL_WORKING_DAY',
+        startTime: '18:00',
+        endTime: '21:00',
+        breakDurationMinutes: 0,
+        description: 'Month-end report',
+      },
+    );
+
+    expect(result.data).toMatchObject({
+      status: 'APPROVED',
+      approvalStage: null,
+      decidedBy: 'hr-user',
+    });
+  });
+
+  it('routes a self-created request without a manager to HR approval', async () => {
+    const db = database();
+    db.employee.findFirst.mockResolvedValue({
+      id: 'employee',
+      joinedDate: new Date('2026-01-01T00:00:00.000Z'),
+      departmentId: null,
+      managerId: null,
+      department: null,
+    });
+    db.payrollSettings.findUnique.mockResolvedValue({
+      normalWorkingDayMultiplier: new Prisma.Decimal('1.5'),
+      normalWorkingDayEarningCode: 'OT',
+    });
+    db.overtimeRequest.create.mockImplementation(({ data }: any) => ({
+      id: 'overtime',
+      ...data,
+      employee: { id: 'employee', managerId: null },
+      department: null,
+      files: [],
+    }));
+
+    const result = await new OvertimeService(db).create(membership, {
+      requestDate: '2026-10-05',
+      overtimeDate: '2026-10-03',
+      overtimeType: 'NORMAL_WORKING_DAY',
+      startTime: '18:00',
+      endTime: '21:00',
+      breakDurationMinutes: 0,
+      description: 'Month-end report',
+    });
+
+    expect(result.data).toMatchObject({
+      status: 'PENDING_APPROVAL',
+      approvalStage: 'HR',
+      decidedBy: null,
+    });
+  });
+
+  it('does not allow the creator to approve the request', async () => {
+    const db = database();
+    db.overtimeRequest.findUnique.mockResolvedValue({
+      id: 'overtime',
+      employeeId: 'another-employee',
+      status: 'PENDING_APPROVAL',
+      approvalStage: 'MANAGER',
+      employee: { managerId: 'employee' },
+    });
+    db.auditEvent.findFirst.mockResolvedValue({ id: 'creation-audit' });
+
+    await expect(
+      new OvertimeService(db).decide(membership, 'overtime', {
+        decision: 'APPROVE',
+      }),
+    ).rejects.toMatchObject({
+      message: 'You cannot approve an overtime request that you created.',
+    });
   });
 
   it('enforces the configured minimum overtime duration', async () => {
