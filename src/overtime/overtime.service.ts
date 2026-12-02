@@ -300,7 +300,16 @@ export class OvertimeService {
 
   private include = {
     employee: {
-      select: { id: true, employeeNo: true, name: true, managerId: true },
+      select: {
+        id: true,
+        employeeNo: true,
+        name: true,
+        managerId: true,
+        department: { select: { id: true, code: true, name: true } },
+        position: {
+          select: { id: true, code: true, title: true, jobLevel: true },
+        },
+      },
     },
     department: { select: { id: true, code: true, name: true } },
     files: {
