@@ -30,6 +30,29 @@ function database() {
   return db;
 }
 
+function weeklySchedule(
+  overrides: Record<string, { startTime: string; endTime: string } | undefined>,
+) {
+  return {
+    days: [
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+      'Sunday',
+    ].map((day) => ({
+      day,
+      isWorkingDay: !!overrides[day],
+      startTime: overrides[day]?.startTime ?? '09:00',
+      endTime: overrides[day]?.endTime ?? '18:00',
+      breakStartTime: '',
+      breakEndTime: '',
+    })),
+  };
+}
+
 describe('OvertimeService', () => {
   it('calculates duration, break time and configured earning details on create', async () => {
     const db = database();
@@ -176,6 +199,82 @@ describe('OvertimeService', () => {
       approvalStage: 'HR',
       decidedBy: null,
     });
+  });
+
+  it('rejects overtime that overlaps the working hours for its weekday', async () => {
+    const db = database();
+    db.employee.findFirst.mockResolvedValue({
+      id: 'employee',
+      joinedDate: new Date('2026-01-01T00:00:00.000Z'),
+      departmentId: null,
+      managerId: null,
+      department: null,
+      schedule: {
+        active: true,
+        scheduleDays: weeklySchedule({
+          Monday: { startTime: '09:00', endTime: '18:00' },
+          Tuesday: { startTime: '10:00', endTime: '16:00' },
+        }),
+      },
+      employeeWorkSchedule: null,
+    });
+
+    await expect(
+      new OvertimeService(db).create(membership, {
+        requestDate: '2026-10-05',
+        overtimeDate: '2026-10-05',
+        overtimeType: 'NORMAL_WORKING_DAY',
+        startTime: '17:30',
+        endTime: '18:30',
+        breakDurationMinutes: 0,
+        description: 'Overlapping overtime',
+      }),
+    ).rejects.toMatchObject({
+      response: { code: 'OVERTIME_OVERLAPS_WORKING_HOURS' },
+    });
+    expect(db.overtimeRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('uses the matching weekday hours instead of one weekly time range', async () => {
+    const db = database();
+    db.employee.findFirst.mockResolvedValue({
+      id: 'employee',
+      joinedDate: new Date('2026-01-01T00:00:00.000Z'),
+      departmentId: null,
+      managerId: null,
+      department: null,
+      schedule: {
+        active: true,
+        scheduleDays: weeklySchedule({
+          Monday: { startTime: '09:00', endTime: '18:00' },
+          Tuesday: { startTime: '10:00', endTime: '16:00' },
+        }),
+      },
+      employeeWorkSchedule: null,
+    });
+    db.payrollSettings.findUnique.mockResolvedValue({
+      normalWorkingDayMultiplier: new Prisma.Decimal('1.5'),
+      normalWorkingDayEarningCode: 'OT',
+    });
+    db.overtimeRequest.create.mockImplementation(({ data }: any) => ({
+      id: 'overtime',
+      ...data,
+      employee: { id: 'employee', managerId: null },
+      department: null,
+      files: [],
+    }));
+
+    const result = await new OvertimeService(db).create(membership, {
+      requestDate: '2026-10-06',
+      overtimeDate: '2026-10-06',
+      overtimeType: 'NORMAL_WORKING_DAY',
+      startTime: '16:00',
+      endTime: '18:00',
+      breakDurationMinutes: 0,
+      description: 'Tuesday overtime',
+    });
+
+    expect(result.data).toMatchObject({ status: 'PENDING' });
   });
 
   it('does not allow the creator to approve the request', async () => {

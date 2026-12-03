@@ -40,6 +40,53 @@ type OvertimeInput = {
 const decimal = (value: Prisma.Decimal | null | undefined, places = 2) =>
   value === null || value === undefined ? null : value.toFixed(places);
 
+const WEEKDAY_NAMES = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+] as const;
+
+type ScheduleDayValue = {
+  day?: unknown;
+  isWorkingDay?: unknown;
+  startTime?: unknown;
+  endTime?: unknown;
+};
+
+function scheduleDays(value: Prisma.JsonValue | null | undefined) {
+  if (Array.isArray(value)) return value as ScheduleDayValue[];
+  if (value && typeof value === 'object' && 'days' in value) {
+    const days = (value as { days?: unknown }).days;
+    if (Array.isArray(days)) return days as ScheduleDayValue[];
+  }
+  return [];
+}
+
+function timeRanges(startMinute: number, endMinute: number) {
+  const duration = (endMinute - startMinute + 1440) % 1440 || 1440;
+  const absoluteEnd = startMinute + duration;
+  return absoluteEnd <= 1440
+    ? [[startMinute, absoluteEnd] as const]
+    : [[startMinute, 1440] as const, [0, absoluteEnd - 1440] as const];
+}
+
+function rangesOverlap(
+  firstStart: number,
+  firstEnd: number,
+  secondStart: number,
+  secondEnd: number,
+) {
+  return timeRanges(firstStart, firstEnd).some(([start, end]) =>
+    timeRanges(secondStart, secondEnd).some(
+      ([otherStart, otherEnd]) => start < otherEnd && otherStart < end,
+    ),
+  );
+}
+
 @Injectable()
 export class OvertimeService {
   constructor(private db: Database) {}
@@ -117,7 +164,11 @@ export class OvertimeService {
       throw new ForbiddenException();
     const employee = await tx.employee.findFirst({
       where: { companyId: m.companyId, id, active: true },
-      include: { department: true },
+      include: {
+        department: true,
+        schedule: true,
+        employeeWorkSchedule: true,
+      },
     });
     if (!employee) throw new NotFoundException('Active employee not found.');
     return employee;
@@ -196,6 +247,55 @@ export class OvertimeService {
         'INVALID_BREAK',
         'Break duration must be shorter than overtime.',
         400,
+      );
+
+    const configuredSchedule = employee.employeeWorkSchedule?.active
+      ? employee.employeeWorkSchedule.scheduleDays
+      : employee.schedule?.active
+        ? employee.schedule.scheduleDays
+        : null;
+    const configuredDays = scheduleDays(configuredSchedule);
+    let scheduledStartMinute: number | null = null;
+    let scheduledEndMinute: number | null = null;
+
+    if (configuredSchedule !== null && configuredSchedule !== undefined) {
+      const dayName = WEEKDAY_NAMES[overtimeDate.getUTCDay()];
+      const day = configuredDays.find((entry) => entry.day === dayName);
+      if (!day)
+        fail(
+          'INVALID_WORKING_SCHEDULE',
+          `The employee's working schedule has no entry for ${dayName}.`,
+        );
+      if (day.isWorkingDay === true) {
+        if (
+          typeof day.startTime !== 'string' ||
+          typeof day.endTime !== 'string'
+        )
+          fail(
+            'INVALID_WORKING_SCHEDULE',
+            `The employee's ${dayName} working hours are invalid.`,
+          );
+        scheduledStartMinute = minute(day.startTime);
+        scheduledEndMinute = minute(day.endTime);
+      }
+    } else if (employee.schedule?.active) {
+      scheduledStartMinute = employee.schedule.startMinute;
+      scheduledEndMinute = employee.schedule.endMinute;
+    }
+
+    if (
+      scheduledStartMinute !== null &&
+      scheduledEndMinute !== null &&
+      rangesOverlap(
+        startMinute,
+        endMinute,
+        scheduledStartMinute,
+        scheduledEndMinute,
+      )
+    )
+      fail(
+        'OVERTIME_OVERLAPS_WORKING_HOURS',
+        "Overtime cannot overlap the employee's scheduled working hours.",
       );
 
     const settings = await tx.payrollSettings.findUnique({
@@ -532,10 +632,7 @@ export class OvertimeService {
             resourceId: id,
             actorId: m.userId,
             action: {
-              in: [
-                'OVERTIME_SUBMITTED',
-                'OVERTIME_AUTO_APPROVED',
-              ],
+              in: ['OVERTIME_SUBMITTED', 'OVERTIME_AUTO_APPROVED'],
             },
           },
           select: { id: true },
