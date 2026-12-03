@@ -192,8 +192,8 @@ Swagger at `/docs` is the route reference. All business routes use `/api/v1`.
 - Owners can create HR, Finance, Owner or Employee logins with `POST /memberships` and change company access using `PATCH /memberships/:id`. Create bodies contain email, password (8+ characters), roles, and optional employeeId. Update bodies contain roles and active. Existing global accounts cannot be attached through this endpoint. Only owners can assign privileged roles; an owner cannot remove their own owner access.
 - Assign a reporting manager, location and schedule using `PATCH /employees/:id/assignment`. Configure work locations, schedules and public holidays first.
 - Linked employees clock in/out using attendance endpoints with UUID idempotency keys. Times come from the server. Only one open session is allowed per employee.
-- Configure leave policies, grant opening balances, then create and submit leave applications. Submission revalidates eligibility, schedules, holidays and notice. Pending applications reserve balance; final approval posts usage; eligible cancellation reverses it.
-- Claims follow draft → reporting-manager approval → Finance approval. Bank-transfer claims can be marked paid once. Payroll claims cannot be paid through the standalone payment endpoint.
+- Configure leave policies, grant opening balances, then create leave applications. Creation validates eligibility, schedules, holidays and notice, then routes the request for approval immediately. Pending applications reserve balance; final approval posts usage; eligible cancellation reverses it.
+- Claims are created as `PENDING` and route immediately to the reporting manager or HR, followed by Finance when required. Bank-transfer claims can be marked paid once. Payroll claims cannot be paid through the standalone payment endpoint.
 - File uploads accept PDF, PNG and JPEG, up to 5 MiB. Uploads and downloads enforce employee/claim access and file signatures. Content is private and downloaded through the API.
 - Dashboard and attendance/claims CSV exports are available. Export filters are bounded and formula-like CSV cells are escaped.
 - Payroll settings, statutory categories, draft payroll runs and preflight checks are available. Preflight uses the configured salary proration/statutory switches and returns actionable setup issues; the calculate command performs the final full-input validation.
@@ -212,7 +212,7 @@ OWNER/HR can use `GET /leave/employees/:id/balances?year=2027` for another emplo
 
 The leave overview page should use `GET /leave/overview?year=2026&month=11&page=1&pageSize=20&search=alex&departmentId=<uuid>&active=true`. It returns one paginated employee list with the same active leave-policy keys for every row (`AL`, `ML`, etc.), including `entitled`, `taken`, `reserved`, `balance`, `available` and `assigned`. Unassigned policies return zero values with `assigned=false`; assigned policies use that employee's settings. The response also includes `meta.policies`, `meta.asAt`, and application `statusCounts`. This avoids one balance request per employee. `month` is the as-at month; posted entitlement entries and leave requests are limited through that month.
 
-Employees can replace their draft using `PATCH /leave/applications/:id` with the same body as creation. Editing recalculates eligibility and duration; submitted applications cannot be edited. `GET /leave/applications/:id` returns the application and all retained workflow events, including each manager/HR decision and comment. Access is limited to the employee, assigned manager, OWNER and HR. Submission still revalidates eligibility; approval posts usage and cancellation reverses it atomically.
+Leave applications are submitted when created and cannot be edited afterward. `GET /leave/applications/:id` returns the application and all retained workflow events, including each manager/HR decision and comment. Access is limited to the employee, assigned manager, OWNER and HR. Approval posts usage and cancellation reverses it atomically.
 
 ### Employee import
 
@@ -245,13 +245,13 @@ OWNER, HR and FINANCE can create claim types with `POST /claims/types` and repla
 
 The maximum is **per claim**, not an annual allowance. Effective dates are inclusive and apply to the expense date. A null amount/date removes that restriction. PATCH replaces settings: omitted optional fields return to defaults (active=true, receiptRequired=false, other optional settings=null). These settings are company-defined and do not supply statutory rules.
 
-Employees create a draft, edit it with `PATCH /claims/:id`, attach receipts through `POST /files`, and submit it. Submission revalidates the current type, employment, active reporting manager, amount and receipts, then saves the policy and receipt IDs in a snapshot. Later type changes affect drafts and new submissions only. Unscanned receipts require the explicit development bypass; production requires CLEAN scans.
+Employees create a claim with its details; it becomes `PENDING` immediately and routes to the reporting manager or HR. Receipts can be attached through `POST /files` while the claim is active. The policy snapshot is saved at creation. Unscanned receipts require the explicit development bypass; production requires CLEAN scans.
 
 `GET /claims/:id` returns accessible claim details, receipt metadata and all workflow events with actor, time, action, status and decision comment. Claim lists (`/claims`, `/claims/me`, `/claims/pending`) accept `status`, `typeId`, `employeeId`, `from`, `to`, `search`, `page` and `pageSize`. Filters narrow the caller's existing permissions.
 
 `GET /files` lists accessible active metadata and accepts `employeeId`, `claimId`, `category`, `search`, `page` and `pageSize`. Finance can read claim receipts but cannot use this access to browse other employees' personal documents. Reporting managers can read receipts linked to their assigned claims.
 
-`POST /files/:id/archive` hides an employee document or draft receipt without deleting stored bytes. Only the employee or OWNER/HR can archive. Receipts on any submitted claim remain retained, including after rejection or cancellation. Upload a replacement before submitting the draft; receipt uploads and archiving are locked after submission.
+`POST /files/:id/archive` hides an unattached employee document without deleting stored bytes. Request documents remain immutable after creation. Only the employee or OWNER/HR can archive unattached documents.
 
 These additions are included in the revised init migration, including `claim_events`. Apply them to your recreated database using the setup commands above; do not apply the edited init over an older applied version.
 
@@ -318,7 +318,7 @@ npm run test:integration
 
 `test:integration` uses the server/credentials from `DATABASE_URL`, connects to its `postgres` maintenance database, creates a random `payroll_test_<uuid>` database, applies the complete incremental migration chain there and removes it in a finally block. The account needs CREATE DATABASE permission. It never migrates or resets the application database. If the process is forcibly killed, identify the printed test database name before removing that test database manually.
 
-Integration checks cover tenant foreign keys, concurrent clocking/approval/payment, leave reversal, stale drafts, balance protection and payroll draft/preflight isolation. These are representative workflow tests, not statutory conformance tests.
+Integration checks cover tenant foreign keys, concurrent clocking/approval/payment, leave reversal, stale requests, balance protection and payroll draft/preflight isolation. These are representative workflow tests, not statutory conformance tests.
 
 Liveness is `GET /health/live`; database readiness is `GET /health/ready`. Request IDs appear in the `X-Request-Id` header and compact errors. Login IP throttling is process-local; distributed deployment needs a shared limiter.
 
@@ -326,9 +326,9 @@ Salary calculation core uses calendar days for a calendar-month wage period, fol
 
 The pure engine accepts resolved half/whole unpaid days with source references and returns salary segments and calculation traces. It rejects gaps, overlapping salary records, duplicate source/date pairs and more than one unpaid day per date. Preflight and persisted payroll use the resolved payroll inclusion policy and calendar, fixed-26 or working-day salary proration. Fixed-26 keeps a fully employed month at the contracted monthly rate and applies the configured daily basis to partial employment and unpaid time. Salary-history writes affecting calculated or finalized payroll months are now rejected.
 
-Leave submission stores `daySnapshot` on the request: schema version, schedule ID/working weekdays, location/state and exact working dates with `1` or `0.5` day quantities. Approval retains that snapshot. Payroll preflight resolves approved unpaid requests from those dates, clips cross-month requests to the salary month and verifies their quantities reconcile to the approved total. Later schedule/holiday changes do not recalculate submitted leave. Missing legacy snapshots cause `LEAVE_SNAPSHOT_REQUIRED`; do not infer them from current schedules. Drafts may retain a null snapshot until submission. The new column remains in the consolidated init.
+Leave creation stores `daySnapshot` on the request: schema version, schedule ID/working weekdays, location/state and exact working dates with `1` or `0.5` day quantities. Approval retains that snapshot. Payroll preflight resolves approved unpaid requests from those dates, clips cross-month requests to the salary month and verifies their quantities reconcile to the approved total. Later schedule/holiday changes do not recalculate submitted leave. Missing legacy snapshots cause `LEAVE_SNAPSHOT_REQUIRED`; do not infer them from current schedules. The new column remains in the consolidated init.
 
-Submitting or deciding leave, and cancelling submitted leave, is rejected when its date range intersects a calculated/finalized payroll month. Draft cancellation remains available. A later correction workflow is still pending. These changes supply validated unpaid dates to salary preflight; persisted payroll-run calculation and statutory integration are not yet complete.
+Creating or deciding leave, and cancelling pending/approved leave, is rejected when its date range intersects a calculated/finalized payroll month. A later correction workflow is still pending. These changes supply validated unpaid dates to salary preflight; persisted payroll-run calculation and statutory integration are not yet complete.
 
 Draft payroll input preview: `GET /payroll/runs/:id/employees/:employeeId/input-preview` (OWNER/FINANCE) resolves one employee's salary history, approved frozen unpaid dates, active manual inputs and explicitly allocated approved claims, commissions and overtime in a consistent read transaction. It returns component lines, effective definition references, gross/payable earnings, wage bases, salary traces, source details and the resolved payroll inclusion switches. Disabled allocated sources fail explicitly instead of being silently omitted; unallocated recurring allowances are not collected. This endpoint does not persist a calculation or change run status.
 

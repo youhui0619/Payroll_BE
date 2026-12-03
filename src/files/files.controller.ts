@@ -39,8 +39,7 @@ export class FilesController {
   }
   @Post(':id/archive')
   @ApiOperation({
-    summary:
-      'Archive a document or draft receipt; submitted receipts remain immutable.',
+    summary: 'Archive an unattached document; request documents remain immutable.',
   })
   archive(@Req() r: TenantRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.archive(r.membership, id);

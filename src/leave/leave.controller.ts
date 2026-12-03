@@ -156,10 +156,9 @@ export class LeaveController {
   }
   @Post('applications/:id/submit')
   @ApiOperation({
-    summary:
-      'Submit leave and freeze eligible working dates for approval and payroll',
+    summary: 'Return a leave application created with its approval status',
     description:
-      'Saves daySnapshot with version, schedule, location and date/quantity rows. Submission, decisions and non-pending cancellation cannot affect calculated/finalized payroll months.',
+      'Leave applications are submitted when created. This endpoint remains for client compatibility.',
   })
   submit(@Req() r: TenantRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.submit(r.membership, id);

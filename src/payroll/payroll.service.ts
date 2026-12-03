@@ -547,7 +547,6 @@ export class PayrollService {
           where: {
             companyId: m.companyId,
             status: 'PENDING',
-            submittedAt: { not: null },
             startDate: { lte: end },
             endDate: { gte: start },
           },

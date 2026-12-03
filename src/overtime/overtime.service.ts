@@ -40,15 +40,6 @@ type OvertimeInput = {
 const decimal = (value: Prisma.Decimal | null | undefined, places = 2) =>
   value === null || value === undefined ? null : value.toFixed(places);
 
-function scanAccepted(status: string) {
-  return (
-    status === 'CLEAN' ||
-    (status === 'UNSCANNED' &&
-      process.env.NODE_ENV !== 'production' &&
-      process.env.ALLOW_UNSCANNED_UPLOADS === 'true')
-  );
-}
-
 @Injectable()
 export class OvertimeService {
   constructor(private db: Database) {}
@@ -360,28 +351,20 @@ export class OvertimeService {
   }
 
   async edit(m: Membership, id: string, d: UpdateOvertimeDto) {
-    return this.db.$transaction(
-      async (tx) => {
-        const row = await tx.overtimeRequest.findUnique({
-          where: { companyId_id: { companyId: m.companyId, id } },
-        });
-        if (!row) throw new NotFoundException();
-        if (row.status !== 'PENDING')
-          fail(
-            'INVALID_STATE',
-            'Only draft overtime requests can be edited.',
-            409,
-          );
-        const values = await this.values(tx, m, d, row);
-        const data = await tx.overtimeRequest.update({
-          where: { companyId_id: { companyId: m.companyId, id } },
-          data: values,
-          include: this.include,
-        });
-        await audit(tx, m, 'OVERTIME_DRAFT_UPDATED', id);
-        return { data: this.serialize(data) };
-      },
-      { isolationLevel: 'Serializable' },
+    void d;
+    const row = await this.db.overtimeRequest.findUnique({
+      where: { companyId_id: { companyId: m.companyId, id } },
+    });
+    if (!row) throw new NotFoundException();
+    if (
+      row.employeeId !== m.employeeId &&
+      !privileged(m, ['OWNER', 'HR', 'FINANCE'])
+    )
+      throw new ForbiddenException();
+    fail(
+      'INVALID_STATE',
+      'Overtime requests are submitted when they are created and cannot be edited.',
+      409,
     );
   }
 
@@ -519,63 +502,19 @@ export class OvertimeService {
   }
 
   async submit(m: Membership, id: string) {
-    return this.db.$transaction(
-      async (tx) => {
-        const row = await tx.overtimeRequest.findUnique({
-          where: { companyId_id: { companyId: m.companyId, id } },
-          include: { employee: true },
-        });
-        if (!row) throw new NotFoundException();
-        if (
-          row.employeeId !== m.employeeId &&
-          !privileged(m, ['OWNER', 'HR', 'FINANCE'])
-        )
-          throw new ForbiddenException();
-        if (row.status !== 'PENDING')
-          fail(
-            'INVALID_STATE',
-            'Only draft overtime requests can be submitted.',
-            409,
-          );
-        const files = await tx.storedFile.findMany({
-          where: {
-            companyId: m.companyId,
-            employeeId: row.employeeId,
-            overtimeRequestId: id,
-            category: 'OVERTIME_DOCUMENT',
-            archived: false,
-          },
-        });
-        if (!files.length)
-          fail(
-            'OVERTIME_DOCUMENT_REQUIRED',
-            'Attach a supporting document before submission.',
-          );
-        if (files.some((file) => !scanAccepted(file.scanStatus)))
-          fail(
-            'FILE_QUARANTINED',
-            'All supporting documents must pass scanning before submission.',
-            409,
-          );
-        const approval = await this.approvalData(tx, m, row.employee);
-        const data = await tx.overtimeRequest.update({
-          where: { companyId_id: { companyId: m.companyId, id } },
-          data: approval,
-          include: this.include,
-        });
-        await audit(
-          tx,
-          m,
-          approval.status === RequestStatus.APPROVED
-            ? 'OVERTIME_AUTO_APPROVED'
-            : 'OVERTIME_SUBMITTED',
-          id,
-          { status: approval.status, approvalStage: approval.approvalStage },
-        );
-        return { data: this.serialize(data) };
-      },
-      { isolationLevel: 'Serializable' },
-    );
+    const row = await this.db.overtimeRequest.findUnique({
+      where: { companyId_id: { companyId: m.companyId, id } },
+      include: this.include,
+    });
+    if (!row) throw new NotFoundException();
+    if (
+      row.employeeId !== m.employeeId &&
+      !privileged(m, ['OWNER', 'HR', 'FINANCE'])
+    )
+      throw new ForbiddenException();
+    if (!['PENDING', 'APPROVED'].includes(row.status))
+      fail('INVALID_STATE', 'Only active overtime can be returned.', 409);
+    return { data: this.serialize(row) };
   }
 
   async decide(m: Membership, id: string, d: DecisionDto) {
@@ -594,7 +533,6 @@ export class OvertimeService {
             actorId: m.userId,
             action: {
               in: [
-                'OVERTIME_DRAFT_CREATED',
                 'OVERTIME_SUBMITTED',
                 'OVERTIME_AUTO_APPROVED',
               ],

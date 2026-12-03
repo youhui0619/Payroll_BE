@@ -73,7 +73,6 @@ export class PayrollExecutionService {
           policyId: { in: policyIds },
           paid: true,
           status: 'PENDING',
-          submittedAt: { not: null },
           startDate: { gte: start, lt: next },
         },
         select: { employeeId: true, policyId: true, days: true },

@@ -106,51 +106,12 @@ export class FilesService {
           if (!row.employeeId) throw new NotFoundException();
           mayRead(m, row.employeeId);
         }
-        if (row.claimId) {
-          const claim = await tx.claim.findUnique({
-            where: {
-              companyId_id: { companyId: m.companyId, id: row.claimId },
-            },
-          });
-          if (!claim || claim.status !== 'PENDING')
-            fail(
-              'ATTACHMENT_LOCKED',
-              'Submitted claim receipts must be retained.',
-              409,
-            );
-        }
-        if (row.leaveRequestId) {
-          const leave = await tx.leaveRequest.findUnique({
-            where: {
-              companyId_id: {
-                companyId: m.companyId,
-                id: row.leaveRequestId,
-              },
-            },
-          });
-          if (!leave || leave.status !== 'PENDING')
-            fail(
-              'ATTACHMENT_LOCKED',
-              'Submitted leave documents must be retained.',
-              409,
-            );
-        }
-        if (row.overtimeRequestId) {
-          const overtime = await tx.overtimeRequest.findUnique({
-            where: {
-              companyId_id: {
-                companyId: m.companyId,
-                id: row.overtimeRequestId,
-              },
-            },
-          });
-          if (!overtime || overtime.status !== 'PENDING')
-            fail(
-              'ATTACHMENT_LOCKED',
-              'Submitted overtime documents must be retained.',
-              409,
-            );
-        }
+        if (row.claimId || row.leaveRequestId || row.overtimeRequestId)
+          fail(
+            'ATTACHMENT_LOCKED',
+            'Request documents are immutable after creation.',
+            409,
+          );
         if (row.archived) return { data: row };
         const data = await tx.storedFile.update({
           where: { companyId_id: { companyId: m.companyId, id } },
@@ -238,7 +199,7 @@ export class FilesService {
               },
             });
             if (!claim)
-              throw new NotFoundException('Editable claim not found.');
+              throw new NotFoundException('Active claim not found.');
           }
           if (d.leaveRequestId) {
             const leave = await tx.leaveRequest.findFirst({
@@ -250,7 +211,7 @@ export class FilesService {
               },
             });
             if (!leave)
-              throw new NotFoundException('Editable leave request not found.');
+              throw new NotFoundException('Active leave request not found.');
           }
           if (d.overtimeRequestId) {
             const overtime = await tx.overtimeRequest.findFirst({
@@ -263,7 +224,7 @@ export class FilesService {
             });
             if (!overtime)
               throw new NotFoundException(
-                'Editable overtime request not found.',
+                'Active overtime request not found.',
               );
           }
           const data = await tx.storedFile.create({

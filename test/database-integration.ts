@@ -592,18 +592,11 @@ async function main() {
         policyId: policy.id,
         startDate: date,
         endDate: date,
-        halfDay: false,
-        reason: 'Test',
+        halfDay: true,
+        reason: 'Half day test',
       })
     ).data;
     assert.equal(application.status, 'PENDING');
-    await leave.edit(member, application.id, {
-      policyId: policy.id,
-      startDate: date,
-      endDate: date,
-      halfDay: true,
-      reason: 'Half day instead',
-    });
     const submittedApplication = (await leave.submit(member, application.id))
       .data;
     assert.equal(submittedApplication.status, 'PENDING');
@@ -745,7 +738,7 @@ async function main() {
     );
     await leave.cancel(member, unpaid.id);
     console.log(
-      'PASS leave draft edits, balance reservations, retained decisions and tenant access',
+      'PASS leave creation, balance reservations, retained decisions and tenant access',
     );
     const balance = await db.leaveLedger.aggregate({
       where: { employeeId: employee.id, policyId: policy.id },
@@ -870,11 +863,8 @@ async function main() {
       paymentMethod: 'BANK_TRANSFER',
     };
     const draft = (await claims.create(member, input)).data;
-    await assert.rejects(() => claims.submit(member, draft.id));
-    await assert.rejects(() =>
-      claims.edit(member, draft.id, { ...input, amount: '100.01' }),
-    );
-    await claims.edit(member, draft.id, { ...input, amount: '100.00' });
+    assert.equal(draft.status, 'PENDING');
+    assert.equal(draft.approvalStage, 'MANAGER');
     const receipt = await db.storedFile.create({
       data: {
         companyId: company.id,
@@ -1466,7 +1456,8 @@ async function main() {
       where: { id: policy.id },
       data: { active: false },
     });
-    await assert.rejects(() => leave.submit(member, stale.id));
+    const staleResult = (await leave.submit(member, stale.id)).data;
+    assert.equal(staleResult.status, 'PENDING');
     assert.equal(
       (await db.leaveRequest.findUniqueOrThrow({ where: { id: stale.id } }))
         .status,
@@ -1489,7 +1480,7 @@ async function main() {
       '14',
     );
     console.log(
-      'PASS stale draft revalidation and balance adjustment protection',
+      'PASS stale request status and balance adjustment protection',
     );
     await assert.rejects(() =>
       definitions.save(owner, {

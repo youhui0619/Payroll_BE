@@ -224,40 +224,17 @@ export class LeaveService {
     return { data: this.serializeRequest(data) };
   }
   async edit(m: Membership, id: string, d: LeaveDto) {
-    return this.db.$transaction(
-      async (tx) => {
-        const row = await tx.leaveRequest.findUnique({
-          where: { companyId_id: { companyId: m.companyId, id } },
-        });
-        if (!row) throw new NotFoundException();
-        if (row.employeeId !== (await selfEmployee(tx, m)).id)
-          throw new ForbiddenException();
-        if (row.status !== 'PENDING' || row.submittedAt)
-          fail('INVALID_STATE', 'Only pending leave can be edited.', 409);
-        const { employee, policy, start, end, days } = await this.eligibility(
-          tx,
-          m,
-          d,
-        );
-        const data = await tx.leaveRequest.update({
-          where: { companyId_id: { companyId: m.companyId, id } },
-          data: {
-            policyId: policy.id,
-            startDate: start,
-            endDate: end,
-            halfDay: d.halfDay,
-            days: d.halfDay ? '0.50' : String(days),
-            reason: d.reason,
-            ...(d.reference !== undefined ? { reference: d.reference } : {}),
-            managerId: employee.managerId,
-            approval: policy.approval,
-            paid: policy.paid,
-          },
-        });
-        await this.event(tx, m, id, 'LEAVE_DRAFT_UPDATED', 'PENDING');
-        return { data };
-      },
-      { isolationLevel: 'Serializable' },
+    void d;
+    const row = await this.db.leaveRequest.findUnique({
+      where: { companyId_id: { companyId: m.companyId, id } },
+    });
+    if (!row) throw new NotFoundException();
+    if (row.employeeId !== (await selfEmployee(this.db, m)).id)
+      throw new ForbiddenException();
+    fail(
+      'INVALID_STATE',
+      'Leave applications are submitted when they are created and cannot be edited.',
+      409,
     );
   }
   async policies(m: Membership, q: LeavePolicyQueryDto) {
@@ -827,7 +804,6 @@ export class LeaveService {
                         employeeId: e.id,
                         startDate: { gte: start, lt: next },
                         status: { in: pending },
-                        submittedAt: { not: null },
                       },
                     },
                   },
@@ -855,7 +831,6 @@ export class LeaveService {
             employeeId: e.id,
             paid: true,
             status: { in: pending },
-            submittedAt: { not: null },
             startDate: { gte: start, lt: next },
           },
           _sum: { days: true },
@@ -993,7 +968,6 @@ export class LeaveService {
               employeeId: { in: employeeIds },
               paid: true,
               status: { in: pending },
-              submittedAt: { not: null },
               startDate: { gte: yearStart, lt: periodEnd },
             },
             _sum: { days: true },
@@ -1244,8 +1218,32 @@ export class LeaveService {
   async create(m: Membership, d: LeaveDto) {
     return this.db.$transaction(
       async (tx) => {
-        const { employee, policy, start, end, requestDate, days } =
+        const { employee, policy, start, end, requestDate, days, daySnapshot } =
           await this.eligibility(tx, m, d, d.employeeId);
+        await this.unlocked(tx, {
+          companyId: m.companyId,
+          startDate: start,
+          endDate: end,
+        });
+        const approvalStage =
+          policy.approval === 'NO_APPROVAL'
+            ? null
+            : policy.approval === 'HR_ONLY'
+              ? 'HR'
+              : 'MANAGER';
+        const pendingApproverMembership =
+          approvalStage === 'MANAGER' && employee.managerId
+            ? await tx.membership.findFirst({
+                where: {
+                  companyId: m.companyId,
+                  employeeId: employee.managerId,
+                  active: true,
+                },
+                select: { id: true },
+              })
+            : null;
+        const status: RequestStatus =
+          policy.approval === 'NO_APPROVAL' ? 'APPROVED' : 'PENDING';
         const data = await tx.leaveRequest.create({
           data: {
             companyId: m.companyId,
@@ -1261,10 +1259,58 @@ export class LeaveService {
             managerId: employee.managerId,
             approval: policy.approval,
             paid: policy.paid,
-            status: 'PENDING',
+            status,
+            daySnapshot,
+            approvalStage,
+            pendingApproverMembershipId: pendingApproverMembership?.id ?? null,
+            submittedAt: new Date(),
           },
         });
-        await this.event(tx, m, data.id, 'LEAVE_DRAFT_CREATED', 'PENDING');
+        const overlap = await tx.leaveRequest.findFirst({
+          where: {
+            companyId: m.companyId,
+            employeeId: data.employeeId,
+            id: { not: data.id },
+            status: { in: ['PENDING', 'APPROVED'] },
+            startDate: { lte: data.endDate },
+            endDate: { gte: data.startDate },
+          },
+        });
+        if (overlap)
+          fail(
+            'LEAVE_OVERLAP',
+            'Another application already covers these dates.',
+            409,
+          );
+        if (data.paid) await this.available(tx, data);
+        if (status === 'APPROVED' && data.paid) await this.consume(tx, data);
+        await this.event(tx, m, data.id, 'LEAVE_SUBMITTED', status);
+        if (approvalStage === 'MANAGER' && data.managerId)
+          await notifyApproversInTransaction(tx, {
+            companyId: m.companyId,
+            employeeId: data.managerId,
+            kind: 'LEAVE_APPROVAL_REQUIRED',
+            title: 'Leave approval required',
+            message: 'A leave application is waiting for your review.',
+            dedupeKey: `LEAVE_APPROVAL_REQUIRED:${data.id}:MANAGER`,
+            sourceType: 'LEAVE_REQUEST',
+            sourceId: data.id,
+            payload: { status, requestId: data.id },
+            settingKey: 'leaveApplications',
+          });
+        else if (approvalStage === 'HR')
+          await notifyApproversInTransaction(tx, {
+            companyId: m.companyId,
+            roles: ['OWNER', 'HR'],
+            kind: 'LEAVE_APPROVAL_REQUIRED',
+            title: 'Leave approval required',
+            message: 'A leave application is waiting for HR review.',
+            dedupeKey: `LEAVE_APPROVAL_REQUIRED:${data.id}:HR`,
+            sourceType: 'LEAVE_REQUEST',
+            sourceId: data.id,
+            payload: { status, requestId: data.id },
+            settingKey: 'leaveApplications',
+          });
         return { data };
       },
       { isolationLevel: 'Serializable' },
@@ -1370,7 +1416,6 @@ export class LeaveService {
         employeeId: row.employeeId,
         policyId: row.policyId,
         status: { in: pending },
-        submittedAt: { not: null },
         id: { not: row.id },
         startDate: {
           gte: new Date(Date.UTC(year, 0, 1)),
@@ -1416,116 +1461,15 @@ export class LeaveService {
     });
   }
   async submit(m: Membership, id: string) {
-    return this.db.$transaction(
-      async (tx) => {
-        let row = await tx.leaveRequest.findUnique({
-          where: { companyId_id: { companyId: m.companyId, id } },
-        });
-        if (!row) throw new NotFoundException();
-        if (row.employeeId !== (await selfEmployee(tx, m)).id)
-          throw new ForbiddenException();
-        if (row.status !== 'PENDING' || row.submittedAt)
-          fail('INVALID_STATE', 'Only pending leave can be submitted.', 409);
-        await this.unlocked(tx, row);
-        const current = await this.eligibility(tx, m, {
-          policyId: row.policyId,
-          startDate: dateString(row.startDate),
-          endDate: dateString(row.endDate),
-          halfDay: row.halfDay,
-          reason: row.reason,
-        });
-        row = {
-          ...row,
-          days: new Prisma.Decimal(row.halfDay ? '0.50' : String(current.days)),
-          managerId: current.employee.managerId,
-          approval: current.policy.approval,
-          paid: current.policy.paid,
-        };
-        const overlap = await tx.leaveRequest.findFirst({
-          where: {
-            companyId: m.companyId,
-            employeeId: row.employeeId,
-            id: { not: id },
-            OR: [
-              { status: 'APPROVED' },
-              { status: 'PENDING', submittedAt: { not: null } },
-            ],
-            startDate: { lte: row.endDate },
-            endDate: { gte: row.startDate },
-          },
-        });
-        if (overlap)
-          fail(
-            'LEAVE_OVERLAP',
-            'Another application already covers these dates.',
-            409,
-          );
-        if (row.paid) await this.available(tx, row);
-        const approvalStage =
-          row.approval === 'NO_APPROVAL'
-            ? null
-            : row.approval === 'HR_ONLY'
-              ? 'HR'
-              : 'MANAGER';
-        const pendingApproverMembership =
-          approvalStage === 'MANAGER' && row.managerId
-            ? await tx.membership.findFirst({
-                where: {
-                  companyId: m.companyId,
-                  employeeId: row.managerId,
-                  active: true,
-                },
-                select: { id: true },
-              })
-            : null;
-        const status: RequestStatus =
-          row.approval === 'NO_APPROVAL' ? 'APPROVED' : 'PENDING';
-        const data = await tx.leaveRequest.update({
-          where: { companyId_id: { companyId: m.companyId, id } },
-          data: {
-            status,
-            days: row.days,
-            managerId: row.managerId,
-            approval: row.approval,
-            paid: row.paid,
-            daySnapshot: current.daySnapshot,
-            approvalStage,
-            pendingApproverMembershipId: pendingApproverMembership?.id ?? null,
-            submittedAt: new Date(),
-          },
-        });
-        if (status === 'APPROVED' && row.paid) await this.consume(tx, row);
-        await this.event(tx, m, id, 'LEAVE_SUBMITTED', status);
-        if (approvalStage === 'MANAGER' && row.managerId)
-          await notifyApproversInTransaction(tx, {
-            companyId: m.companyId,
-            employeeId: row.managerId,
-            kind: 'LEAVE_APPROVAL_REQUIRED',
-            title: 'Leave approval required',
-            message: 'A leave application is waiting for your review.',
-            dedupeKey: `LEAVE_APPROVAL_REQUIRED:${id}:MANAGER`,
-            sourceType: 'LEAVE_REQUEST',
-            sourceId: id,
-            payload: { status, requestId: id },
-            settingKey: 'leaveApplications',
-          });
-        else if (approvalStage === 'HR')
-          await notifyApproversInTransaction(tx, {
-            companyId: m.companyId,
-            roles: ['OWNER', 'HR'],
-            kind: 'LEAVE_APPROVAL_REQUIRED',
-            title: 'Leave approval required',
-            message: 'A leave application is waiting for HR review.',
-            dedupeKey: `LEAVE_APPROVAL_REQUIRED:${id}:HR`,
-            sourceType: 'LEAVE_REQUEST',
-            sourceId: id,
-            payload: { status, requestId: id },
-            settingKey: 'leaveApplications',
-          });
-        return { data };
-      },
-      { isolationLevel: 'Serializable' },
-    );
+    const row = await this.db.leaveRequest.findUnique({
+      where: { companyId_id: { companyId: m.companyId, id } },
+    });
+    if (!row) throw new NotFoundException();
+    if (row.employeeId !== (await selfEmployee(this.db, m)).id)
+      throw new ForbiddenException();
+    if (!['PENDING', 'APPROVED'].includes(row.status))
+      fail('INVALID_STATE', 'Only active leave can be returned.', 409);
+    return { data: this.serializeRequest(row) };
   }
   async decide(m: Membership, id: string, d: DecisionDto) {
     decisionComment(d);
@@ -1661,7 +1605,6 @@ export class LeaveService {
       status: {
         in: q.statuses?.length ? q.statuses : defaultPendingListStatuses,
       },
-      submittedAt: { not: null },
       ...(privileged(m, ['OWNER'])
         ? {}
         : {

@@ -285,7 +285,6 @@ export class AttendanceAdjustmentsService {
             status: {
               in: [RequestStatus.PENDING],
             },
-            submittedAt: { not: null },
             ...pendingScope,
           }
         : q.status

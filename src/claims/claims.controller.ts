@@ -91,7 +91,7 @@ export class ClaimsController {
     return this.service.detail(r.membership, id);
   }
   @Patch(':id')
-  @ApiOperation({ summary: 'Replace an employee-owned draft claim.' })
+  @ApiOperation({ summary: 'Claims are immutable after creation.' })
   edit(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
