@@ -6,10 +6,7 @@ import {
 import { Membership, Prisma, RequestStatus } from '@prisma/client';
 import { Database } from '../database.module';
 import { paginated } from '../common/page.dto';
-import {
-  makeStatusCounts,
-  REQUEST_STATUS_VALUES,
-} from '../common/status-summary';
+import { makeStatusCounts } from '../common/status-summary';
 import {
   audit,
   dateOnly,
@@ -23,6 +20,7 @@ import {
 import {
   OvertimeDto,
   OvertimeQueryDto,
+  OVERTIME_STATUS_VALUES,
   OVERTIME_TYPES,
   UpdateOvertimeDto,
 } from './overtime.dto';
@@ -82,7 +80,7 @@ export class OvertimeService {
         select: { id: true },
       });
       return {
-        status: RequestStatus.PENDING_APPROVAL,
+        status: RequestStatus.PENDING,
         approvalStage: 'MANAGER' as const,
         pendingApproverMembershipId: managerMembership?.id ?? null,
         submittedAt,
@@ -93,7 +91,7 @@ export class OvertimeService {
     }
 
     const creatingForAnotherEmployee =
-      m.employeeId !== employee.id && privileged(m, ['OWNER', 'HR']);
+      m.employeeId !== employee.id && privileged(m, ['OWNER', 'HR', 'FINANCE']);
     if (creatingForAnotherEmployee) {
       return {
         status: RequestStatus.APPROVED,
@@ -108,7 +106,7 @@ export class OvertimeService {
     }
 
     return {
-      status: RequestStatus.PENDING_APPROVAL,
+      status: RequestStatus.PENDING,
       approvalStage: 'HR' as const,
       pendingApproverMembershipId: null,
       submittedAt,
@@ -124,7 +122,7 @@ export class OvertimeService {
     employeeId?: string,
   ) {
     const id = employeeId ?? (await selfEmployee(tx, m)).id;
-    if (id !== m.employeeId && !privileged(m, ['OWNER', 'HR']))
+    if (id !== m.employeeId && !privileged(m, ['OWNER', 'HR', 'FINANCE']))
       throw new ForbiddenException();
     const employee = await tx.employee.findFirst({
       where: { companyId: m.companyId, id, active: true },
@@ -411,7 +409,7 @@ export class OvertimeService {
     }
     if (mode === 'all' && !privileged(m, ['OWNER', 'HR', 'FINANCE']))
       return paginated([], 0, q, {
-        summary: { statusCounts: makeStatusCounts(REQUEST_STATUS_VALUES) },
+        summary: { statusCounts: makeStatusCounts(OVERTIME_STATUS_VALUES) },
       });
     if (q.from && q.to && q.to < q.from)
       fail('INVALID_RANGE', 'End date precedes start date.', 400);
@@ -421,15 +419,17 @@ export class OvertimeService {
     if (mode === 'pending') {
       where = {
         ...where,
-        status: 'PENDING_APPROVAL',
-        ...(privileged(m, ['OWNER', 'HR'])
+        status: 'PENDING',
+        ...(privileged(m, ['OWNER'])
           ? {}
-          : m.employeeId
-            ? {
-                approvalStage: 'MANAGER',
-                employee: { managerId: m.employeeId },
-              }
-            : { id: '__none__' }),
+          : privileged(m, ['HR', 'FINANCE'])
+            ? { approvalStage: 'HR' }
+            : m.employeeId
+              ? {
+                  approvalStage: 'MANAGER',
+                  employee: { managerId: m.employeeId },
+                }
+              : { id: '__none__' }),
       };
     }
     const statusWhere = where;
@@ -496,7 +496,7 @@ export class OvertimeService {
       this.db.overtimeRequest.count({ where }),
     ]);
     const statusCountValues = await Promise.all(
-      REQUEST_STATUS_VALUES.map((status) =>
+      OVERTIME_STATUS_VALUES.map((status) =>
         this.db.overtimeRequest.count({
           where: { AND: [statusWhere, { ...filters, status }] },
         }),
@@ -509,7 +509,7 @@ export class OvertimeService {
       {
         summary: {
           statusCounts: makeStatusCounts(
-            REQUEST_STATUS_VALUES,
+            OVERTIME_STATUS_VALUES,
             statusCountValues,
           ),
         },
@@ -525,7 +525,10 @@ export class OvertimeService {
           include: { employee: true },
         });
         if (!row) throw new NotFoundException();
-        if (row.employeeId !== m.employeeId && !privileged(m, ['OWNER', 'HR']))
+        if (
+          row.employeeId !== m.employeeId &&
+          !privileged(m, ['OWNER', 'HR', 'FINANCE'])
+        )
           throw new ForbiddenException();
         if (row.status !== 'PENDING')
           fail(
@@ -603,7 +606,7 @@ export class OvertimeService {
             'You cannot approve an overtime request that you created.',
           );
         if (
-          row.status !== 'PENDING_APPROVAL' ||
+          row.status !== 'PENDING' ||
           !['MANAGER', 'HR'].includes(row.approvalStage ?? '')
         )
           fail('INVALID_STATE', 'Overtime is not awaiting a decision.', 409);
@@ -611,9 +614,10 @@ export class OvertimeService {
           throw new ForbiddenException('You cannot approve your own overtime.');
         const allowed =
           row.approvalStage === 'HR'
-            ? privileged(m, ['OWNER', 'HR'])
-            : privileged(m, ['OWNER', 'HR']) ||
-              (!!m.employeeId && m.employeeId === row.employee.managerId);
+            ? privileged(m, ['OWNER', 'HR', 'FINANCE'])
+            : privileged(m, ['OWNER']) ||
+              (!!m.employeeId && m.employeeId === row.employee.managerId) ||
+              m.id === row.pendingApproverMembershipId;
         if (!allowed) throw new ForbiddenException();
         const status: RequestStatus =
           d.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
@@ -643,9 +647,12 @@ export class OvertimeService {
           where: { companyId_id: { companyId: m.companyId, id } },
         });
         if (!row) throw new NotFoundException();
-        if (row.employeeId !== m.employeeId && !privileged(m, ['OWNER', 'HR']))
+        if (
+          row.employeeId !== m.employeeId &&
+          !privileged(m, ['OWNER', 'HR', 'FINANCE'])
+        )
           throw new ForbiddenException();
-        if (!['PENDING', 'PENDING_APPROVAL'].includes(row.status))
+        if (row.status !== 'PENDING')
           fail(
             'INVALID_STATE',
             'Only unapproved overtime can be cancelled.',

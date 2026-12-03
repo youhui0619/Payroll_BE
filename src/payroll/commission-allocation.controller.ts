@@ -26,7 +26,7 @@ import { CommissionAllocationService } from './commission-allocation.service';
 
 @ApiBearerAuth()
 @ApiTags('payroll-commissions')
-@Roles('OWNER', 'FINANCE')
+@Roles('OWNER', 'HR', 'FINANCE')
 @Controller('payroll')
 export class CommissionAllocationController {
   constructor(private service: CommissionAllocationService) {}

@@ -30,7 +30,7 @@ import { TaxOpeningQueryDto } from './tax-openings.dto';
 export class TaxFamilyController {
   constructor(private service: TaxFamilyService) {}
   @Post()
-  @Roles('OWNER', 'FINANCE')
+  @Roles('OWNER', 'HR', 'FINANCE')
   @ApiCreatedResponse({ type: TaxFamilyResponseDto })
   save(
     @Req() r: TenantRequest,

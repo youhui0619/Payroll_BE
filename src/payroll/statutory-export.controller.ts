@@ -18,7 +18,7 @@ import {
 
 @ApiBearerAuth()
 @ApiTags('statutory-exports')
-@Roles('OWNER', 'FINANCE')
+@Roles('OWNER', 'HR', 'FINANCE')
 @Controller('payroll/runs')
 export class StatutoryExportController {
   constructor(private service: StatutoryExportService) {}

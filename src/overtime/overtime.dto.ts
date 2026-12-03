@@ -13,7 +13,6 @@ import {
   Max,
   Min,
 } from 'class-validator';
-import { RequestStatus } from '@prisma/client';
 import { PageDto } from '../common/page.dto';
 import { emptyStringAsUndefined } from '../common/transformers';
 
@@ -21,6 +20,14 @@ export const OVERTIME_TYPES = [
   'NORMAL_WORKING_DAY',
   'REST_DAY',
   'PUBLIC_HOLIDAY',
+] as const;
+
+export const OVERTIME_STATUS_VALUES = [
+  'PENDING',
+  'APPROVED',
+  'REJECTED',
+  'CANCELLED',
+  'PAID',
 ] as const;
 
 export class OvertimeDto {
@@ -75,11 +82,11 @@ export class OvertimeDto {
 export class UpdateOvertimeDto extends PartialType(OvertimeDto) {}
 
 export class OvertimeQueryDto extends PageDto {
-  @ApiPropertyOptional({ enum: RequestStatus })
+  @ApiPropertyOptional({ enum: OVERTIME_STATUS_VALUES })
   @IsOptional()
   @Transform(emptyStringAsUndefined)
-  @IsEnum(RequestStatus)
-  status?: RequestStatus;
+  @IsIn(OVERTIME_STATUS_VALUES)
+  status?: (typeof OVERTIME_STATUS_VALUES)[number];
 
   @ApiPropertyOptional({ enum: OVERTIME_TYPES })
   @IsOptional()

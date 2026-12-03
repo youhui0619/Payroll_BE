@@ -219,7 +219,7 @@ export class LeaveService {
       !data ||
       !(
         data.employeeId === m.employeeId ||
-        privileged(m, ['OWNER', 'HR']) ||
+        privileged(m, ['OWNER', 'HR', 'FINANCE']) ||
         (!!m.employeeId && data.managerId === m.employeeId)
       )
     )
@@ -1540,8 +1540,8 @@ export class LeaveService {
           (row.approvalStage === 'MANAGER' &&
             (m.employeeId === row.managerId ||
               m.id === row.pendingApproverMembershipId)) ||
-          (row.approvalStage === 'HR' && privileged(m, ['HR'])) ||
-          (row.approvalStage === 'FINANCE' && privileged(m, ['FINANCE']));
+          (row.approvalStage === 'HR' && privileged(m, ['HR', 'FINANCE'])) ||
+          (row.approvalStage === 'FINANCE' && privileged(m, ['HR', 'FINANCE']));
         if (!allowed) throw new ForbiddenException();
         await this.unlocked(tx, row);
         const nextStage =
@@ -1634,11 +1634,13 @@ export class LeaveService {
       });
     const approverScope: Prisma.LeaveRequestWhereInput[] = [
       { pendingApproverMembershipId: m.id },
-      ...(privileged(m, ['HR']) ? [{ approvalStage: 'HR' as const }] : []),
-      ...(privileged(m, ['FINANCE'])
-        ? [{ approvalStage: 'FINANCE' as const }]
+      ...(privileged(m, ['HR', 'FINANCE'])
+        ? [
+            { approvalStage: 'HR' as const },
+            { approvalStage: 'FINANCE' as const },
+          ]
         : []),
-      ...(m.employeeId
+      ...(!privileged(m, ['HR', 'FINANCE']) && m.employeeId
         ? [
             {
               approvalStage: 'MANAGER' as const,

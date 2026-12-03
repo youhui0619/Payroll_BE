@@ -27,7 +27,7 @@ import { PayrollInputsService } from './payroll-inputs.service';
 
 @ApiBearerAuth()
 @ApiTags('payroll-inputs')
-@Roles('OWNER', 'FINANCE')
+@Roles('OWNER', 'HR', 'FINANCE')
 @Controller('payroll/runs/:runId/inputs')
 export class PayrollInputsController {
   constructor(private service: PayrollInputsService) {}

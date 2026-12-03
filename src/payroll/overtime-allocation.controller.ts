@@ -26,7 +26,7 @@ import { OvertimeAllocationService } from './overtime-allocation.service';
 
 @ApiBearerAuth()
 @ApiTags('payroll-overtime')
-@Roles('OWNER', 'FINANCE')
+@Roles('OWNER', 'HR', 'FINANCE')
 @Controller('payroll')
 export class OvertimeAllocationController {
   constructor(private service: OvertimeAllocationService) {}

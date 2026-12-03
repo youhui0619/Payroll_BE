@@ -93,7 +93,7 @@ class PcbPreviewResponseDto {
 }
 @ApiBearerAuth()
 @ApiTags('statutory-rules')
-@Roles('OWNER', 'FINANCE')
+@Roles('OWNER', 'HR', 'FINANCE')
 @Controller('statutory/pcb')
 export class PcbController {
   @Post('tp1-preview')

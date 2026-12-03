@@ -91,7 +91,6 @@ export class AttendanceController {
   }
 
   @Get('adjustments/pending')
-  @Roles('OWNER', 'HR')
   pendingAdjustments(
     @Req() r: TenantRequest,
     @Query() q: AttendanceAdjustmentQueryDto,

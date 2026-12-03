@@ -22,7 +22,7 @@ import { ClaimAllocationService } from './claim-allocation.service';
 
 @ApiBearerAuth()
 @ApiTags('payroll-claims')
-@Roles('OWNER', 'FINANCE')
+@Roles('OWNER', 'HR', 'FINANCE')
 @Controller('payroll/runs/:runId/claims/:claimId')
 export class ClaimAllocationController {
   constructor(private service: ClaimAllocationService) {}

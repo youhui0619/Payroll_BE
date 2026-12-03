@@ -112,7 +112,7 @@ export class ClaimsController {
   ) {
     return this.service.cancel(r.membership, id);
   }
-  @Post(':id/pay') @Roles('OWNER', 'FINANCE') pay(
+  @Post(':id/pay') @Roles('OWNER', 'HR', 'FINANCE') pay(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: PayClaimDto,

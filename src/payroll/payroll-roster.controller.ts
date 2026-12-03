@@ -21,7 +21,7 @@ import { PayrollRosterService } from './payroll-roster.service';
 
 @ApiBearerAuth()
 @ApiTags('payroll')
-@Roles('OWNER', 'FINANCE')
+@Roles('OWNER', 'HR', 'FINANCE')
 @Controller('payroll/runs/:id/employees')
 export class PayrollRosterController {
   constructor(private service: PayrollRosterService) {}

@@ -21,7 +21,7 @@ import { CalculationPreviewService } from './calculation-preview.service';
 
 @ApiBearerAuth()
 @ApiTags('payroll')
-@Roles('OWNER', 'FINANCE')
+@Roles('OWNER', 'HR', 'FINANCE')
 @Controller('payroll/runs/:id/employees/:employeeId/calculation-preview')
 export class CalculationPreviewController {
   constructor(private service: CalculationPreviewService) {}

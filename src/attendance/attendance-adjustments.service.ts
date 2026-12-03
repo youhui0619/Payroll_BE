@@ -272,6 +272,7 @@ export class AttendanceAdjustmentsService {
     q: AttendanceAdjustmentQueryDto,
     own = false,
     pending = false,
+    pendingScope: Prisma.AttendanceAdjustmentWhereInput = {},
   ) {
     if (own && !m.employeeId)
       throw new NotFoundException('No employee linked.');
@@ -284,6 +285,7 @@ export class AttendanceAdjustmentsService {
             status: {
               in: [RequestStatus.PENDING_APPROVAL],
             },
+            ...pendingScope,
           }
         : q.status
           ? { status: q.status }
@@ -316,7 +318,14 @@ export class AttendanceAdjustmentsService {
   }
 
   async pending(m: Membership, q: AttendanceAdjustmentQueryDto) {
-    return this.list(m, q, false, true);
+    if (privileged(m, ['OWNER'])) return this.list(m, q, false, true);
+    if (privileged(m, ['HR', 'FINANCE']))
+      return this.list(m, q, false, true, { approvalStage: 'HR' });
+    if (!m.employeeId) return paginated([], 0, q);
+    return this.list(m, q, false, true, {
+      approvalStage: 'MANAGER',
+      employee: { managerId: m.employeeId },
+    });
   }
 
   async detail(m: Membership, id: string) {
@@ -331,7 +340,7 @@ export class AttendanceAdjustmentsService {
     });
     if (!row) throw new NotFoundException('Attendance adjustment not found.');
     if (
-      !privileged(m, ['OWNER', 'HR']) &&
+      !privileged(m, ['OWNER', 'HR', 'FINANCE']) &&
       m.employeeId !== row.employeeId &&
       m.employeeId !== row.employee.managerId
     )
@@ -351,7 +360,7 @@ export class AttendanceAdjustmentsService {
         include: { employee: { select: { id: true, managerId: true } } },
       });
       if (!row) throw new NotFoundException('Attendance adjustment not found.');
-      const admin = privileged(m, ['OWNER', 'HR']);
+      const admin = privileged(m, ['OWNER', 'HR', 'FINANCE']);
       const manager =
         m.employeeId !== null && m.employeeId === row.employee.managerId;
       if (row.status !== RequestStatus.PENDING_APPROVAL) {
@@ -362,7 +371,8 @@ export class AttendanceAdjustmentsService {
         );
       }
       if (row.approvalStage === 'MANAGER') {
-        if (!manager && !admin) throw new ForbiddenException();
+        if (!manager && !privileged(m, ['OWNER']))
+          throw new ForbiddenException();
         if (admin && !manager && d.decision === 'APPROVE' && !d.comment?.trim())
           fail(
             'COMMENT_REQUIRED',

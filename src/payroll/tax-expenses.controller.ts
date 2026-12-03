@@ -31,7 +31,7 @@ import { TaxOpeningQueryDto } from './tax-openings.dto';
 export class TaxExpensesController {
   constructor(private service: TaxExpensesService) {}
   @Post()
-  @Roles('OWNER', 'FINANCE')
+  @Roles('OWNER', 'HR', 'FINANCE')
   @ApiCreatedResponse({ type: TaxExpensesResponseDto })
   @ApiOperation({
     summary:

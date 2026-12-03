@@ -74,7 +74,7 @@ describe('OvertimeService', () => {
           netMinutes: 150,
           earningCode: 'OT',
           hourlyRateMultiplier: expect.any(Prisma.Decimal),
-          status: 'PENDING_APPROVAL',
+          status: 'PENDING',
           approvalStage: 'MANAGER',
           pendingApproverMembershipId: 'manager-membership',
         }),
@@ -172,7 +172,7 @@ describe('OvertimeService', () => {
     });
 
     expect(result.data).toMatchObject({
-      status: 'PENDING_APPROVAL',
+      status: 'PENDING',
       approvalStage: 'HR',
       decidedBy: null,
     });
@@ -183,7 +183,7 @@ describe('OvertimeService', () => {
     db.overtimeRequest.findUnique.mockResolvedValue({
       id: 'overtime',
       employeeId: 'another-employee',
-      status: 'PENDING_APPROVAL',
+      status: 'PENDING',
       approvalStage: 'MANAGER',
       employee: { managerId: 'employee' },
     });

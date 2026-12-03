@@ -24,7 +24,7 @@ import { PayrollExecutionService } from './payroll-execution.service';
 
 @ApiBearerAuth()
 @ApiTags('payroll-execution')
-@Roles('OWNER', 'FINANCE')
+@Roles('OWNER', 'HR', 'FINANCE')
 @Controller('payroll/runs')
 export class PayrollExecutionController {
   constructor(private service: PayrollExecutionService) {}

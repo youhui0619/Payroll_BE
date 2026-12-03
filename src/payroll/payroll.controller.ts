@@ -31,7 +31,7 @@ import { InputPreviewResponseDto } from './input-preview.dto';
 
 @ApiBearerAuth()
 @ApiTags('payroll')
-@Roles('OWNER', 'FINANCE')
+@Roles('OWNER', 'HR', 'FINANCE')
 @Controller()
 export class PayrollController {
   constructor(
@@ -84,7 +84,7 @@ export class PayrollController {
     return this.service.profile(r.membership, id);
   }
   @Patch('employees/:id/payroll-profile')
-  @Roles('OWNER', 'HR')
+  @Roles('OWNER', 'HR', 'FINANCE')
   @ApiOkResponse({ type: PayrollProfileResponseDto })
   @ApiOperation({
     summary: 'Append an effective-month category and participation revision',

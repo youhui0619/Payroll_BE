@@ -344,7 +344,7 @@ export class ClaimsService {
     if (
       mode === 'pending' &&
       !m.employeeId &&
-      !privileged(m, ['OWNER', 'FINANCE'])
+      !privileged(m, ['OWNER', 'HR', 'FINANCE'])
     )
       return paginated([], 0, q, {
         summary: { statusCounts: makeStatusCounts(REQUEST_STATUS_VALUES) },
@@ -361,10 +361,13 @@ export class ClaimsService {
           ? {}
           : {
               OR: [
-                ...(privileged(m, ['FINANCE'])
-                  ? [{ approvalStage: 'FINANCE' as const }]
+                ...(privileged(m, ['HR', 'FINANCE'])
+                  ? [
+                      { approvalStage: 'HR' as const },
+                      { approvalStage: 'FINANCE' as const },
+                    ]
                   : []),
-                ...(m.employeeId
+                ...(!privileged(m, ['HR', 'FINANCE']) && m.employeeId
                   ? [
                       {
                         approvalStage: 'MANAGER' as const,
@@ -482,35 +485,33 @@ export class ClaimsService {
             'All attached receipts must pass scanning before submission.',
             409,
           );
-        if (
-          !employee.managerId ||
-          !(await tx.employee.findFirst({
-            where: {
-              companyId: m.companyId,
-              id: employee.managerId,
-              active: true,
-            },
-          }))
-        )
-          fail(
-            'MANAGER_REQUIRED',
-            'Assign a reporting manager before submitting a claim.',
-          );
-        const managerMembership = await tx.membership.findFirst({
-          where: {
-            companyId: m.companyId,
-            employeeId: employee.managerId,
-            active: true,
-          },
-          select: { id: true },
-        });
+        const manager = employee.managerId
+          ? await tx.employee.findFirst({
+              where: {
+                companyId: m.companyId,
+                id: employee.managerId,
+                active: true,
+              },
+            })
+          : null;
+        const approvalStage = manager ? ('MANAGER' as const) : ('HR' as const);
+        const managerMembership = manager
+          ? await tx.membership.findFirst({
+              where: {
+                companyId: m.companyId,
+                employeeId: manager.id,
+                active: true,
+              },
+              select: { id: true },
+            })
+          : null;
         const data = await tx.claim.update({
           where: { companyId_id: { companyId: m.companyId, id } },
           data: {
             status: 'PENDING_APPROVAL',
-            approvalStage: 'MANAGER',
+            approvalStage,
             pendingApproverMembershipId: managerMembership?.id ?? null,
-            managerId: employee.managerId,
+            managerId: manager?.id ?? null,
             submittedAt: new Date(),
             policySnapshot: {
               typeId: type.id,
@@ -528,16 +529,18 @@ export class ClaimsService {
         await this.event(tx, m, id, 'CLAIM_SUBMITTED', 'PENDING_APPROVAL');
         await notifyApproversInTransaction(tx, {
           companyId: m.companyId,
-          employeeId: data.managerId ?? undefined,
+          ...(data.managerId
+            ? { employeeId: data.managerId }
+            : { roles: ['OWNER', 'HR', 'FINANCE'] }),
           kind: 'CLAIM_APPROVAL_REQUIRED',
           title: 'Claim approval required',
           message: 'An expense claim is waiting for your review.',
-          dedupeKey: `CLAIM_APPROVAL_REQUIRED:${id}:MANAGER`,
+          dedupeKey: `CLAIM_APPROVAL_REQUIRED:${id}:${approvalStage}`,
           sourceType: 'CLAIM',
           sourceId: id,
           payload: {
             status: 'PENDING_APPROVAL',
-            approvalStage: 'MANAGER',
+            approvalStage,
             claimId: id,
           },
           settingKey: 'claims',
@@ -566,8 +569,10 @@ export class ClaimsService {
               m.id === row.pendingApproverMembershipId ||
               privileged(m, ['OWNER'])
             : row.approvalStage === 'FINANCE'
-              ? privileged(m, ['OWNER', 'FINANCE'])
-              : false;
+              ? privileged(m, ['OWNER', 'HR', 'FINANCE'])
+              : row.approvalStage === 'HR'
+                ? privileged(m, ['OWNER', 'HR', 'FINANCE'])
+                : false;
         if (!allowed) throw new ForbiddenException();
         const status: RequestStatus =
           d.decision === 'REJECT'
@@ -591,7 +596,7 @@ export class ClaimsService {
         if (status === 'PENDING_APPROVAL' && approvalStage === 'FINANCE')
           await notifyApproversInTransaction(tx, {
             companyId: m.companyId,
-            roles: ['OWNER', 'FINANCE'],
+            roles: ['OWNER', 'HR', 'FINANCE'],
             kind: 'CLAIM_APPROVAL_REQUIRED',
             title: 'Claim approval required',
             message: 'An expense claim is waiting for Finance review.',

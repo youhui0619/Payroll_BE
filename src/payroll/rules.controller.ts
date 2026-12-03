@@ -27,7 +27,7 @@ import { RulesService } from './rules.service';
 
 @ApiBearerAuth()
 @ApiTags('statutory-rules')
-@Roles('OWNER', 'FINANCE')
+@Roles('OWNER', 'HR', 'FINANCE')
 @Controller('statutory/rulesets')
 export class RulesController {
   constructor(private service: RulesService) {}
