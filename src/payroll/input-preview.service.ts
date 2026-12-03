@@ -10,6 +10,7 @@ import { resolveUnpaidDays } from './leave-inputs';
 import { resolveContributions } from './contribution-resolver';
 import { allocateEpfForPcb } from './epf-allocation';
 import { resolveTaxYtd } from './tax-ytd';
+import { settingsForRun } from './run-settings';
 
 @Injectable()
 export class InputPreviewService {
@@ -108,9 +109,7 @@ export class InputPreviewService {
     });
     if (overtime.length > 100)
       fail('PAYROLL_INPUT_LIMIT', 'Too many allocated overtime requests.');
-    const overtimeSettings = await tx.payrollSettings.findUnique({
-      where: { companyId: m.companyId },
-    });
+    const overtimeSettings = await settingsForRun(tx, run, m.companyId);
     const payrollPolicy: PayrollInclusionSettings = {
       includeBasicSalary: overtimeSettings?.includeBasicSalary ?? true,
       includeOvertime: overtimeSettings?.includeOvertime ?? true,

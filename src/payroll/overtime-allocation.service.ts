@@ -4,6 +4,7 @@ import { Database } from '../database.module';
 import { audit, fail } from '../common/domain';
 import { PageDto, paginated } from '../common/page.dto';
 import { OvertimeAllocationDto } from './overtime-allocation.dto';
+import { settingsForRun } from './run-settings';
 
 @Injectable()
 export class OvertimeAllocationService {
@@ -70,9 +71,7 @@ export class OvertimeAllocationService {
               'OVERTIME_PERIOD_INELIGIBLE',
               'The overtime date and employee employment period must belong to this payroll month.',
             );
-          const settings = await tx.payrollSettings.findUnique({
-            where: { companyId: m.companyId },
-          });
+          const settings = await settingsForRun(tx, run, m.companyId);
           if (settings && !settings.includeOvertime)
             fail(
               'OVERTIME_DISABLED',

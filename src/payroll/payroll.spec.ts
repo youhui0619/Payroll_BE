@@ -29,6 +29,41 @@ function database() {
   return tx;
 }
 describe('payroll preparation', () => {
+  it('freezes the configured calendar and policy on the new run', async () => {
+    const db = database();
+    db.payrollSettings.findUnique.mockResolvedValue({
+      payrollFrequency: 'MONTHLY', payrollCutoffDay: '31',
+      scheduledPayDate: 'LAST_DAY', includeOvertime: false,
+    });
+    db.payrollRun.create = jest.fn().mockResolvedValue({ id: 'run' });
+    db.auditEvent = { create: jest.fn() };
+    await new PayrollService(db).create(member, { year: 2028, month: 2 });
+    expect(db.payrollRun.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        cutoffDate: new Date('2028-02-29'),
+        scheduledPaymentDate: new Date('2028-02-29'),
+        settingsSnapshot: expect.objectContaining({ includeOvertime: false }),
+      }),
+    });
+  });
+  it('rejects a monthly run for a weekly payroll configuration', async () => {
+    const db = database();
+    db.payrollSettings.findUnique.mockResolvedValue({ payrollFrequency: 'WEEKLY' });
+    await expect(new PayrollService(db).create(member, { year: 2028, month: 2 }))
+      .rejects.toMatchObject({ status: 409 });
+  });
+  it('keeps using the saved settings when checking an existing run', async () => {
+    const db = database();
+    db.payrollRun.findUnique.mockResolvedValue({
+      id: 'run', year: 2028, month: 2, status: 'DRAFT',
+      settingsSnapshot: {
+        standardWorkingHoursPerDay: '8.00', normalWorkingDayMultiplier: '1.50',
+        publicHolidayOvertimeMultiplier: null, restDayOvertimeMultiplier: null,
+      },
+    });
+    await new PayrollService(db).preflight(member, 'run');
+    expect(db.payrollSettings.findUnique).not.toHaveBeenCalled();
+  });
   it('uses calendar boundaries including leap years', () => {
     expect(payrollPeriod(2028, 2).end.toISOString()).toBe(
       '2028-02-29T00:00:00.000Z',

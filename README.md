@@ -261,6 +261,10 @@ These additions are included in the revised init migration, including `claim_eve
 
 Configure `CLAMAV_HOST` and optionally `CLAMAV_PORT` for upload scanning. Scanner failures reject uploads. For local development only, `ALLOW_UNSCANNED_UPLOADS=true` permits unscanned files; production still requires scanning. ClamAV and S3 require separate infrastructure and have not been exercised against live services by the automated tests.
 
+### Monthly payroll run settings
+
+Apply the run-settings migration with `npx prisma migrate deploy` and regenerate the client with `npm run db:generate`. Creating a monthly run saves the configured payroll policy, cutoff date and scheduled payment date. Both dates use the salary month and clamp to its last day. Runs created before configuration or before this migration continue reading company settings. Run creation rejects a configured non-monthly frequency.
+
 ### Effective-month payroll profiles
 
 `PATCH /employees/:id/payroll-profile` (OWNER/HR) now requires `effectiveFrom` (the first day of a month), `reason`, `lindungParticipation` and all six statutory categories. Participation is `ENROLLED`, `OPTED_OUT`, `MANDATORY` or `NOT_ELIGIBLE`; these are recorded declarations, not automatic legal eligibility decisions. Keep supporting references in the reason. Preflight requires contribution rules for enrolled/mandatory participation and an explicit exemption ruleset for opted-out/ineligible participation.

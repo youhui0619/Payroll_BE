@@ -915,6 +915,9 @@ enum PayrollStatus {
 }
 
 model PayrollRun {
+  settingsSnapshot           Json?
+  cutoffDate                 DateTime? @db.Date
+  scheduledPaymentDate       DateTime? @db.Date
   commissionAllocationEvents CommissionAllocationEvent[]
   overtimeAllocationEvents   OvertimeAllocationEvent[]
   claims                     Claim[]

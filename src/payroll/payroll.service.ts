@@ -22,6 +22,7 @@ import {
 import { validateRules } from './calculator';
 import { calculateSalary } from './salary-calculator';
 import { resolveUnpaidDays } from './leave-inputs';
+import { payrollCalendar, settingsForRun } from './run-settings';
 
 export const categoryFields = {
   EPF: 'epfCategory',
@@ -311,8 +312,15 @@ export class PayrollService {
 
   async create(m: Membership, d: CreatePayrollDto) {
     return this.db.$transaction(async (tx) => {
+      const settings = await tx.payrollSettings.findUnique({ where: { companyId: m.companyId } });
       const data = await tx.payrollRun.create({
-        data: { ...d, companyId: m.companyId, createdBy: m.userId },
+        data: {
+          ...d, companyId: m.companyId, createdBy: m.userId,
+          ...(settings && {
+            ...payrollCalendar(d.year, d.month, settings),
+            settingsSnapshot: JSON.parse(JSON.stringify(settings)) as Prisma.InputJsonObject,
+          }),
+        },
       });
       await audit(tx, m, 'PAYROLL_DRAFT_CREATED', data.id);
       return { data };
@@ -380,9 +388,7 @@ export class PayrollService {
             ...(employeeId ? { employeeId } : {}),
             ...(scheme ? { scheme } : {}),
           });
-        const settings = await tx.payrollSettings.findUnique({
-          where: { companyId: m.companyId },
-        });
+        const settings = await settingsForRun(tx, run, m.companyId);
         if (!settings)
           add('PAYROLL_SETTINGS_REQUIRED', 'Configure payroll settings.');
         if (run.status !== 'DRAFT')
