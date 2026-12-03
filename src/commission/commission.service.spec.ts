@@ -124,7 +124,7 @@ describe('CommissionService', () => {
       expect.objectContaining({
         data: expect.objectContaining({
           amount: expect.any(Prisma.Decimal),
-          status: 'PENDING_APPROVAL',
+          status: 'PENDING',
         }),
       }),
     );

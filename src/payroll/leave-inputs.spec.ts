@@ -31,7 +31,7 @@ describe('frozen payroll leave inputs', () => {
         [
           { ...row, paid: true },
           { ...row, status: 'CANCELLED' },
-          { ...row, status: 'PENDING_APPROVAL' },
+          { ...row, status: 'PENDING' },
         ],
         start,
         next,

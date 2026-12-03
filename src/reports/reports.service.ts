@@ -53,25 +53,29 @@ export class ReportsService {
       this.db.leaveRequest.count({
         where: {
           companyId: m.companyId,
-          status: 'PENDING_APPROVAL',
+          status: 'PENDING',
+          submittedAt: { not: null },
         },
       }),
       this.db.claim.count({
         where: {
           companyId: m.companyId,
-          status: 'PENDING_APPROVAL',
+          status: 'PENDING',
+          submittedAt: { not: null },
         },
       }),
       this.db.overtimeRequest.count({
         where: {
           companyId: m.companyId,
-          status: 'PENDING_APPROVAL',
+          status: 'PENDING',
+          submittedAt: { not: null },
         },
       }),
       this.db.attendanceAdjustment.count({
         where: {
           companyId: m.companyId,
-          status: 'PENDING_APPROVAL',
+          status: 'PENDING',
+          submittedAt: { not: null },
         },
       }),
       this.db.attendanceSession.count({
@@ -329,7 +333,8 @@ export class ReportsService {
         where: {
           companyId: m.companyId,
           paid: true,
-          status: 'PENDING_APPROVAL',
+          status: 'PENDING',
+          submittedAt: { not: null },
           startDate: {
             gte: new Date(Date.UTC(year, 0, 1)),
             lt: new Date(Date.UTC(year + 1, 0, 1)),

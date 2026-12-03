@@ -61,7 +61,7 @@ export const ELIGIBILITY_OPTIONS = [
 ] as const;
 
 export const RECORD_STATUSES = [
-  'PENDING_APPROVAL',
+  'PENDING',
   'READY_FOR_PAYROLL',
   'REJECTED',
   'PAID',

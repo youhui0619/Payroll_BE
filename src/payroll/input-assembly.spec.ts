@@ -150,7 +150,7 @@ describe('payroll input assembly', () => {
     { employeeId: 'foreign' },
     { payrollRunId: 'foreign' },
     { status: 'PAID' },
-    { status: 'PENDING_APPROVAL' },
+    { status: 'PENDING' },
     { payoutTiming: 'SEPARATE_PAYOUT' },
     { payoutTiming: 'NEXT_PAYROLL' },
     { payrollEarningCode: 'BASIC' },

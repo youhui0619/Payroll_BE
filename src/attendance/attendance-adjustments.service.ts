@@ -232,7 +232,7 @@ export class AttendanceAdjustmentsService {
             select: { id: true },
           })
         : null;
-      const status = RequestStatus.PENDING_APPROVAL;
+      const status = RequestStatus.PENDING;
       const adjustment = await tx.attendanceAdjustment.create({
         data: {
           companyId: m.companyId,
@@ -283,8 +283,9 @@ export class AttendanceAdjustmentsService {
       ...(pending
         ? {
             status: {
-              in: [RequestStatus.PENDING_APPROVAL],
+              in: [RequestStatus.PENDING],
             },
+            submittedAt: { not: null },
             ...pendingScope,
           }
         : q.status
@@ -363,7 +364,7 @@ export class AttendanceAdjustmentsService {
       const admin = privileged(m, ['OWNER', 'HR', 'FINANCE']);
       const manager =
         m.employeeId !== null && m.employeeId === row.employee.managerId;
-      if (row.status !== RequestStatus.PENDING_APPROVAL) {
+      if (row.status !== RequestStatus.PENDING) {
         fail(
           'INVALID_ATTENDANCE_ADJUSTMENT_STATE',
           'Only pending attendance adjustments can be decided.',
@@ -393,10 +394,10 @@ export class AttendanceAdjustmentsService {
         d.decision === 'REJECT'
           ? RequestStatus.REJECTED
           : row.approvalStage === 'MANAGER' && manager
-            ? RequestStatus.PENDING_APPROVAL
+            ? RequestStatus.PENDING
             : RequestStatus.APPROVED;
       const nextStage =
-        nextStatus === RequestStatus.PENDING_APPROVAL ? ('HR' as const) : null;
+        nextStatus === RequestStatus.PENDING ? ('HR' as const) : null;
       if (nextStatus === RequestStatus.APPROVED) await this.apply(tx, row);
       const updated = await tx.attendanceAdjustment.update({
         where: { id: row.id },

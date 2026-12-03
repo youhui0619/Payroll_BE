@@ -440,7 +440,7 @@ export class CommissionService {
               ? dateOnly(d.createdDate)
               : dateOnly(dateString(new Date())),
             status: setting.requiresApproval
-              ? 'PENDING_APPROVAL'
+              ? 'PENDING'
               : 'READY_FOR_PAYROLL',
           },
           include: this.recordInclude,
@@ -506,7 +506,7 @@ export class CommissionService {
     const where: Prisma.CommissionPayrollRecordWhereInput = {
       ...baseWhere,
       ...(pending
-        ? { status: 'PENDING_APPROVAL' }
+        ? { status: 'PENDING' }
         : q.status
           ? { status: q.status }
           : {}),
@@ -526,7 +526,7 @@ export class CommissionService {
         this.db.commissionPayrollRecord.count({
           where: {
             ...baseWhere,
-            ...(pending ? { status: 'PENDING_APPROVAL' } : { status }),
+            ...(pending ? { status: 'PENDING' } : { status }),
           },
         }),
       ),
@@ -551,7 +551,7 @@ export class CommissionService {
           where: { companyId_id: { companyId: m.companyId, id } },
         });
         if (!row) throw new NotFoundException();
-        if (row.status !== 'PENDING_APPROVAL')
+        if (row.status !== 'PENDING')
           fail(
             'INVALID_STATE',
             'Commission record is not awaiting approval.',

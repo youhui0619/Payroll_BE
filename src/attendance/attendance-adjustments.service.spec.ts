@@ -52,7 +52,7 @@ describe('attendance adjustments', () => {
     db.payrollRun.findFirst.mockResolvedValue(null);
     db.attendanceAdjustment.create.mockResolvedValue({
       id: 'adjustment',
-      status: RequestStatus.PENDING_APPROVAL,
+      status: RequestStatus.PENDING,
     });
     const result = await new AttendanceAdjustmentsService(db).create(
       employeeMember,
@@ -63,11 +63,11 @@ describe('attendance adjustments', () => {
         reason: 'Forgot to clock in',
       },
     );
-    expect(result.data.status).toBe(RequestStatus.PENDING_APPROVAL);
+    expect(result.data.status).toBe(RequestStatus.PENDING);
     expect(db.attendanceAdjustmentEvent.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         fromStatus: null,
-        toStatus: RequestStatus.PENDING_APPROVAL,
+        toStatus: RequestStatus.PENDING,
       }),
     });
   });
@@ -88,14 +88,14 @@ describe('attendance adjustments', () => {
       date: new Date('2026-11-24T00:00:00.000Z'),
       requestedClockIn: new Date('2026-11-24T09:00:00.000Z'),
       requestedClockOut: new Date('2026-11-24T17:00:00.000Z'),
-      status: RequestStatus.PENDING_APPROVAL,
+      status: RequestStatus.PENDING,
       approvalStage: 'MANAGER',
       employee: { id: 'employee', managerId: 'manager' },
     });
     db.payrollRun.findFirst.mockResolvedValue(null);
     db.attendanceAdjustment.update.mockResolvedValue({
       id: 'adjustment',
-      status: RequestStatus.PENDING_APPROVAL,
+      status: RequestStatus.PENDING,
       approvalStage: 'HR',
     });
     const result = await new AttendanceAdjustmentsService(db).decide(
@@ -103,7 +103,7 @@ describe('attendance adjustments', () => {
       'adjustment',
       { decision: 'APPROVE' },
     );
-    expect(result.data.status).toBe(RequestStatus.PENDING_APPROVAL);
+    expect(result.data.status).toBe(RequestStatus.PENDING);
     expect(db.attendanceSession.create).not.toHaveBeenCalled();
   });
 
@@ -117,7 +117,7 @@ describe('attendance adjustments', () => {
       date: new Date('2026-11-24T00:00:00.000Z'),
       requestedClockIn: new Date('2026-11-24T09:00:00.000Z'),
       requestedClockOut: new Date('2026-11-24T17:00:00.000Z'),
-      status: RequestStatus.PENDING_APPROVAL,
+      status: RequestStatus.PENDING,
       approvalStage: 'HR',
       employee: { id: 'employee', managerId: null },
     });

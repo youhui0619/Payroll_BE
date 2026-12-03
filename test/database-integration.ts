@@ -325,13 +325,13 @@ async function main() {
       requestedClockOut: '2026-11-25T17:00:00.000Z',
       reason: 'Forgot to clock in and out',
     });
-    assert.equal(adjustment.data.status, 'PENDING_APPROVAL');
+    assert.equal(adjustment.data.status, 'PENDING');
     const managerDecision = await attendanceAdjustments.decide(
       managerMember,
       adjustment.data.id,
       { decision: 'APPROVE' },
     );
-    assert.equal(managerDecision.data.status, 'PENDING_APPROVAL');
+    assert.equal(managerDecision.data.status, 'PENDING');
     assert.equal(managerDecision.data.approvalStage, 'HR');
     const hrDecision = await attendanceAdjustments.decide(
       owner,
@@ -606,7 +606,7 @@ async function main() {
     });
     const submittedApplication = (await leave.submit(member, application.id))
       .data;
-    assert.equal(submittedApplication.status, 'PENDING_APPROVAL');
+    assert.equal(submittedApplication.status, 'PENDING');
     assert.equal(submittedApplication.approvalStage, 'HR');
     const reservedBalance = (
       await leave.balance(member, { year: 2099 })
@@ -971,7 +971,7 @@ async function main() {
     const raceResult = await db.claim.findUniqueOrThrow({
       where: { id: race.id },
     });
-    if (raceResult.status === 'PENDING_APPROVAL')
+    if (raceResult.status === 'PENDING')
       assert.equal(
         (
           await db.storedFile.findUniqueOrThrow({

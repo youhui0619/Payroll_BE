@@ -50,11 +50,8 @@ import {
   syncCompanyLeaveEntitlements,
 } from './leave-accrual';
 import { normalizeLeavePolicyCode } from './leave-policy-code';
-const pending: RequestStatus[] = ['PENDING_APPROVAL'];
-const defaultPendingListStatuses: RequestStatus[] = [
-  'PENDING',
-  'PENDING_APPROVAL',
-];
+const pending: RequestStatus[] = ['PENDING'];
+const defaultPendingListStatuses: RequestStatus[] = ['PENDING'];
 const decimalNumber = (value: Prisma.Decimal | null | undefined) =>
   value === null || value === undefined ? null : value.toNumber();
 export function workingDates(
@@ -235,7 +232,7 @@ export class LeaveService {
         if (!row) throw new NotFoundException();
         if (row.employeeId !== (await selfEmployee(tx, m)).id)
           throw new ForbiddenException();
-        if (row.status !== 'PENDING')
+        if (row.status !== 'PENDING' || row.submittedAt)
           fail('INVALID_STATE', 'Only pending leave can be edited.', 409);
         const { employee, policy, start, end, days } = await this.eligibility(
           tx,
@@ -830,6 +827,7 @@ export class LeaveService {
                         employeeId: e.id,
                         startDate: { gte: start, lt: next },
                         status: { in: pending },
+                        submittedAt: { not: null },
                       },
                     },
                   },
@@ -857,6 +855,7 @@ export class LeaveService {
             employeeId: e.id,
             paid: true,
             status: { in: pending },
+            submittedAt: { not: null },
             startDate: { gte: start, lt: next },
           },
           _sum: { days: true },
@@ -994,6 +993,7 @@ export class LeaveService {
               employeeId: { in: employeeIds },
               paid: true,
               status: { in: pending },
+              submittedAt: { not: null },
               startDate: { gte: yearStart, lt: periodEnd },
             },
             _sum: { days: true },
@@ -1370,6 +1370,7 @@ export class LeaveService {
         employeeId: row.employeeId,
         policyId: row.policyId,
         status: { in: pending },
+        submittedAt: { not: null },
         id: { not: row.id },
         startDate: {
           gte: new Date(Date.UTC(year, 0, 1)),
@@ -1423,7 +1424,7 @@ export class LeaveService {
         if (!row) throw new NotFoundException();
         if (row.employeeId !== (await selfEmployee(tx, m)).id)
           throw new ForbiddenException();
-        if (row.status !== 'PENDING')
+        if (row.status !== 'PENDING' || row.submittedAt)
           fail('INVALID_STATE', 'Only pending leave can be submitted.', 409);
         await this.unlocked(tx, row);
         const current = await this.eligibility(tx, m, {
@@ -1445,7 +1446,10 @@ export class LeaveService {
             companyId: m.companyId,
             employeeId: row.employeeId,
             id: { not: id },
-            status: { in: [...pending, 'APPROVED'] },
+            OR: [
+              { status: 'APPROVED' },
+              { status: 'PENDING', submittedAt: { not: null } },
+            ],
             startDate: { lte: row.endDate },
             endDate: { gte: row.startDate },
           },
@@ -1475,7 +1479,7 @@ export class LeaveService {
               })
             : null;
         const status: RequestStatus =
-          row.approval === 'NO_APPROVAL' ? 'APPROVED' : 'PENDING_APPROVAL';
+          row.approval === 'NO_APPROVAL' ? 'APPROVED' : 'PENDING';
         const data = await tx.leaveRequest.update({
           where: { companyId_id: { companyId: m.companyId, id } },
           data: {
@@ -1554,7 +1558,7 @@ export class LeaveService {
           d.decision === 'REJECT'
             ? 'REJECTED'
             : nextStage
-              ? 'PENDING_APPROVAL'
+              ? 'PENDING'
               : 'APPROVED';
         if (status === 'APPROVED' && row.paid) {
           await this.available(tx, row);
@@ -1657,6 +1661,7 @@ export class LeaveService {
       status: {
         in: q.statuses?.length ? q.statuses : defaultPendingListStatuses,
       },
+      submittedAt: { not: null },
       ...(privileged(m, ['OWNER'])
         ? {}
         : {

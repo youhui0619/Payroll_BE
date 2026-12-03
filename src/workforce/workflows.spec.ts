@@ -199,7 +199,7 @@ const leave = {
   companyId: 'company',
   employeeId: 'employee',
   policyId: 'policy',
-  status: 'PENDING_APPROVAL',
+  status: 'PENDING',
   approvalStage: 'HR',
   days: new Prisma.Decimal(2),
   startDate: new Date('2099-01-01'),
@@ -255,7 +255,7 @@ describe('leave balances and decisions', () => {
             _sum: { days: new Prisma.Decimal(2) },
           },
         ];
-      if (statuses?.includes('PENDING_APPROVAL'))
+      if (statuses?.includes('PENDING'))
         return [
           {
             employeeId: 'employee',
@@ -382,7 +382,7 @@ describe('leave balances and decisions', () => {
       expect.objectContaining({
         where: expect.objectContaining({
           companyId: 'company',
-          status: { in: ['PENDING', 'PENDING_APPROVAL'] },
+          status: { in: ['PENDING'] },
         }),
       }),
     );
@@ -571,7 +571,8 @@ describe('claim workflow', () => {
     id: 'claim',
     employeeId: 'employee',
     managerId: 'manager',
-    status: 'PENDING_APPROVAL',
+    status: 'PENDING',
+    submittedAt: new Date('2026-01-01T00:00:00.000Z'),
     approvalStage: 'MANAGER',
     paymentMethod: 'BANK_TRANSFER',
     date: new Date('2026-01-01'),
@@ -598,7 +599,7 @@ describe('claim workflow', () => {
     expect(db.claim.update).toHaveBeenCalledWith({
       where: { companyId_id: { companyId: 'company', id: 'claim' } },
       data: expect.objectContaining({
-        status: 'PENDING_APPROVAL',
+        status: 'PENDING',
         approvalStage: 'FINANCE',
       }),
     });

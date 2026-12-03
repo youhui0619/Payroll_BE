@@ -2,7 +2,6 @@ export const ACTIVE_STATUS_VALUES = ['ACTIVE', 'INACTIVE'] as const;
 
 export const REQUEST_STATUS_VALUES = [
   'PENDING',
-  'PENDING_APPROVAL',
   'APPROVED',
   'REJECTED',
   'CANCELLED',
@@ -11,7 +10,6 @@ export const REQUEST_STATUS_VALUES = [
 
 export const LEAVE_STATUS_VALUES = [
   'PENDING',
-  'PENDING_APPROVAL',
   'APPROVED',
   'REJECTED',
   'CANCELLED',

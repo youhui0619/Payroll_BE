@@ -450,7 +450,7 @@ model AttendanceAdjustment {
   requestedClockIn    DateTime?                 @db.Timestamptz(3)
   requestedClockOut   DateTime?                 @db.Timestamptz(3)
   reason              String
-  status              RequestStatus             @default(PENDING_APPROVAL)
+  status              RequestStatus             @default(PENDING)
   approvalStage       ApprovalStage?
   pendingApproverMembershipId String?            @db.Uuid
   pendingApproverMembership Membership?          @relation("AttendancePendingApprover", fields: [pendingApproverMembershipId], references: [id], onDelete: Restrict)
@@ -488,7 +488,6 @@ model AttendanceAdjustmentEvent {
 
 enum RequestStatus {
   PENDING
-  PENDING_APPROVAL
   APPROVED
   REJECTED
   CANCELLED
@@ -1150,7 +1149,7 @@ model CommissionPayrollRecord {
   referenceId          String?
   notes                String?
   createdDate          DateTime                    @default(now()) @db.Date
-  status               String                      @default("PENDING_APPROVAL")
+  status               String                      @default("PENDING")
   approvedBy           String?                     @db.Uuid
   approvedAt           DateTime?                   @db.Timestamptz(3)
   approvalComment      String?

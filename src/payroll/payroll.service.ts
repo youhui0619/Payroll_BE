@@ -546,7 +546,8 @@ export class PayrollService {
         const pendingLeave = await tx.leaveRequest.count({
           where: {
             companyId: m.companyId,
-            status: 'PENDING_APPROVAL',
+            status: 'PENDING',
+            submittedAt: { not: null },
             startDate: { lte: end },
             endDate: { gte: start },
           },
