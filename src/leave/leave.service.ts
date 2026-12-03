@@ -141,7 +141,10 @@ export class LeaveService {
       },
     });
     if (!employee) throw new NotFoundException('Active employee not found.');
-    if (employee.id !== m.employeeId && !privileged(m, ['OWNER', 'HR']))
+    if (
+      employee.id !== m.employeeId &&
+      !privileged(m, ['OWNER', 'HR', 'FINANCE'])
+    )
       throw new ForbiddenException();
     return employee;
   }
@@ -1183,18 +1186,6 @@ export class LeaveService {
         'HALF_DAY_NOT_ALLOWED',
         'Half day requires one working date and a policy that allows it.',
       );
-    if (
-      ['MANAGER', 'MANAGER_HR'].includes(policy.approval) &&
-      (!employee.managerId ||
-        !(await tx.employee.findFirst({
-          where: {
-            companyId: m.companyId,
-            id: employee.managerId,
-            active: true,
-          },
-        })))
-    )
-      fail('MANAGER_REQUIRED', 'Assign a reporting manager first.');
     const requestDate = d.requestDate ? dateOnly(d.requestDate) : today;
     if (requestDate > today)
       fail('INVALID_REQUEST_DATE', 'Request date cannot be in the future.');
@@ -1225,25 +1216,44 @@ export class LeaveService {
           startDate: start,
           endDate: end,
         });
+        const manager = employee.managerId
+          ? await tx.employee.findFirst({
+              where: {
+                companyId: m.companyId,
+                id: employee.managerId,
+                active: true,
+              },
+              select: { id: true },
+            })
+          : null;
+        const creatingForAnotherEmployee =
+          employee.id !== m.employeeId &&
+          privileged(m, ['OWNER', 'HR', 'FINANCE']);
+        const autoApprove = creatingForAnotherEmployee && !manager;
         const approvalStage =
-          policy.approval === 'NO_APPROVAL'
+          policy.approval === 'NO_APPROVAL' || autoApprove
             ? null
             : policy.approval === 'HR_ONLY'
               ? 'HR'
-              : 'MANAGER';
+              : manager
+                ? 'MANAGER'
+                : 'HR';
         const pendingApproverMembership =
-          approvalStage === 'MANAGER' && employee.managerId
+          approvalStage === 'MANAGER' && manager
             ? await tx.membership.findFirst({
                 where: {
                   companyId: m.companyId,
-                  employeeId: employee.managerId,
+                  employeeId: manager.id,
                   active: true,
                 },
                 select: { id: true },
               })
             : null;
+        const submittedAt = new Date();
         const status: RequestStatus =
-          policy.approval === 'NO_APPROVAL' ? 'APPROVED' : 'PENDING';
+          policy.approval === 'NO_APPROVAL' || autoApprove
+            ? 'APPROVED'
+            : 'PENDING';
         const data = await tx.leaveRequest.create({
           data: {
             companyId: m.companyId,
@@ -1256,14 +1266,19 @@ export class LeaveService {
             days: d.halfDay ? '0.50' : String(days),
             reason: d.reason,
             ...(d.reference !== undefined ? { reference: d.reference } : {}),
-            managerId: employee.managerId,
+            managerId: manager?.id ?? null,
             approval: policy.approval,
             paid: policy.paid,
             status,
             daySnapshot,
             approvalStage,
             pendingApproverMembershipId: pendingApproverMembership?.id ?? null,
-            submittedAt: new Date(),
+            submittedAt,
+            decisionComment: autoApprove
+              ? 'Auto-approved: created by HR, Finance or owner for an employee without an active reporting manager.'
+              : null,
+            decidedBy: autoApprove ? m.userId : null,
+            decidedAt: autoApprove ? submittedAt : null,
           },
         });
         const overlap = await tx.leaveRequest.findFirst({
@@ -1285,7 +1300,7 @@ export class LeaveService {
         if (data.paid) await this.available(tx, data);
         if (status === 'APPROVED' && data.paid) await this.consume(tx, data);
         await this.event(tx, m, data.id, 'LEAVE_SUBMITTED', status);
-        if (approvalStage === 'MANAGER' && data.managerId)
+        if (!autoApprove && approvalStage === 'MANAGER' && data.managerId)
           await notifyApproversInTransaction(tx, {
             companyId: m.companyId,
             employeeId: data.managerId,
@@ -1298,7 +1313,7 @@ export class LeaveService {
             payload: { status, requestId: data.id },
             settingKey: 'leaveApplications',
           });
-        else if (approvalStage === 'HR')
+        else if (!autoApprove && approvalStage === 'HR')
           await notifyApproversInTransaction(tx, {
             companyId: m.companyId,
             roles: ['OWNER', 'HR'],

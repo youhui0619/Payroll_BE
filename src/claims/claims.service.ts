@@ -257,7 +257,14 @@ export class ClaimsService {
           },
         })
       : null;
-    const approvalStage = manager ? ('MANAGER' as const) : ('HR' as const);
+    const creatingForAnotherEmployee =
+      employee.id !== m.employeeId && privileged(m, ['OWNER', 'HR', 'FINANCE']);
+    const autoApprove = !manager && creatingForAnotherEmployee;
+    const approvalStage = autoApprove
+      ? null
+      : manager
+        ? ('MANAGER' as const)
+        : ('HR' as const);
     const managerMembership = manager
       ? await tx.membership.findFirst({
           where: {
@@ -268,14 +275,19 @@ export class ClaimsService {
           select: { id: true },
         })
       : null;
+    const submittedAt = new Date();
     const data = await tx.claim.update({
       where: { companyId_id: { companyId: m.companyId, id: claimId } },
       data: {
-        status: 'PENDING',
+        status: autoApprove ? 'APPROVED' : 'PENDING',
         approvalStage,
         pendingApproverMembershipId: managerMembership?.id ?? null,
         managerId: manager?.id ?? null,
-        submittedAt: new Date(),
+        submittedAt,
+        decisionComment: autoApprove
+          ? 'Auto-approved: created by HR, Finance or owner for an employee without an active reporting manager.'
+          : null,
+        decidedBy: autoApprove ? m.userId : null,
         policySnapshot: {
           typeId: type.id,
           code: type.code,
@@ -288,26 +300,48 @@ export class ClaimsService {
         },
       },
     });
-    await this.event(tx, m, claimId, 'CLAIM_SUBMITTED', 'PENDING');
-    await notifyApproversInTransaction(tx, {
-      companyId: m.companyId,
-      ...(data.managerId
-        ? { employeeId: data.managerId }
-        : { roles: ['OWNER', 'HR', 'FINANCE'] }),
-      kind: 'CLAIM_APPROVAL_REQUIRED',
-      title: 'Claim approval required',
-      message: 'An expense claim is waiting for your review.',
-      dedupeKey: `CLAIM_APPROVAL_REQUIRED:${claimId}:${approvalStage}`,
-      sourceType: 'CLAIM',
-      sourceId: claimId,
-      payload: {
-        status: 'PENDING',
-        approvalStage,
-        claimId,
-      },
-      settingKey: 'claims',
-    });
+    await this.event(
+      tx,
+      m,
+      claimId,
+      'CLAIM_SUBMITTED',
+      autoApprove ? 'APPROVED' : 'PENDING',
+    );
+    if (!autoApprove)
+      await notifyApproversInTransaction(tx, {
+        companyId: m.companyId,
+        ...(data.managerId
+          ? { employeeId: data.managerId }
+          : { roles: ['OWNER', 'HR', 'FINANCE'] }),
+        kind: 'CLAIM_APPROVAL_REQUIRED',
+        title: 'Claim approval required',
+        message: 'An expense claim is waiting for your review.',
+        dedupeKey: `CLAIM_APPROVAL_REQUIRED:${claimId}:${approvalStage}`,
+        sourceType: 'CLAIM',
+        sourceId: claimId,
+        payload: {
+          status: 'PENDING',
+          approvalStage,
+          claimId,
+        },
+        settingKey: 'claims',
+      });
     return data;
+  }
+
+  private async resolveEmployee(
+    tx: Prisma.TransactionClient,
+    m: Membership,
+    employeeId?: string,
+  ) {
+    if (!employeeId || employeeId === m.employeeId) return selfEmployee(tx, m);
+    if (!privileged(m, ['OWNER', 'HR', 'FINANCE']))
+      throw new ForbiddenException();
+    const employee = await tx.employee.findFirst({
+      where: { companyId: m.companyId, id: employeeId, active: true },
+    });
+    if (!employee) throw new NotFoundException('Active employee not found.');
+    return employee;
   }
 
   async detail(m: Membership, id: string) {
@@ -375,7 +409,7 @@ export class ClaimsService {
       fail('INVALID_AMOUNT', 'Claim amount must be greater than zero.');
     return this.db.$transaction(
       async (tx) => {
-        const e = await selfEmployee(tx, m);
+        const e = await this.resolveEmployee(tx, m, d.employeeId);
         const type = await tx.claimType.findFirst({
           where: { id: d.typeId, companyId: m.companyId, active: true },
         });

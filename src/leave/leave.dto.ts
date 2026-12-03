@@ -368,7 +368,7 @@ export class LeavePolicyQueryDto extends PageDto {
 export class LeaveDto {
   @ApiPropertyOptional({
     description:
-      'Target employee UUID; OWNER/HR may also provide the employee number when creating on behalf of an employee.',
+      'Target employee UUID; OWNER/HR/FINANCE may also provide the employee number when creating on behalf of an employee.',
   })
   @IsOptional()
   @Transform(emptyStringAsUndefined)

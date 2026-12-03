@@ -62,6 +62,10 @@ export class ClaimTypeDto {
 
 export class ClaimDto {
   @ApiProperty() @IsUUID() typeId: string;
+  @ApiPropertyOptional({ format: 'uuid' })
+  @IsOptional()
+  @IsUUID()
+  employeeId?: string;
   @ApiProperty()
   @IsDateString({ strict: true })
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
