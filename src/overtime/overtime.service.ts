@@ -303,6 +303,7 @@ export class OvertimeService {
         employeeNo: true,
         name: true,
         managerId: true,
+        manager: { select: { id: true, employeeNo: true, name: true } },
         department: { select: { id: true, code: true, name: true } },
         position: {
           select: { id: true, code: true, title: true, jobLevel: true },
