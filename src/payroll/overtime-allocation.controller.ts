@@ -13,7 +13,7 @@ import {
   ApiCreatedResponse,
   ApiOkResponse,
   ApiOperation,
-  ApiTags,
+  ApiExcludeController,
 } from '@nestjs/swagger';
 import { Roles, TenantRequest } from '../auth/auth.decorators';
 import { PageDto } from '../common/page.dto';
@@ -25,7 +25,7 @@ import {
 import { OvertimeAllocationService } from './overtime-allocation.service';
 
 @ApiBearerAuth()
-@ApiTags('payroll-overtime')
+@ApiExcludeController()
 @Roles('OWNER', 'HR', 'FINANCE')
 @Controller('payroll')
 export class OvertimeAllocationController {

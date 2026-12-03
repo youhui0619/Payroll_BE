@@ -10,7 +10,7 @@ import {
   ApiBearerAuth,
   ApiCreatedResponse,
   ApiOperation,
-  ApiTags,
+  ApiExcludeController,
 } from '@nestjs/swagger';
 import { Roles, TenantRequest } from '../auth/auth.decorators';
 import {
@@ -21,7 +21,7 @@ import {
 import { ClaimAllocationService } from './claim-allocation.service';
 
 @ApiBearerAuth()
-@ApiTags('payroll-claims')
+@ApiExcludeController()
 @Roles('OWNER', 'HR', 'FINANCE')
 @Controller('payroll/runs/:runId/claims/:claimId')
 export class ClaimAllocationController {
