@@ -21,6 +21,7 @@
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
     "db:seed": "ts-node prisma/seed.ts",
+    "db:seed:attendance": "ts-node prisma/seed-attendance.ts",
     "db:migrate": "prisma migrate dev",
     "test:integration": "ts-node test/database-integration.ts",
     "openapi": "ts-node scripts/openapi.ts",

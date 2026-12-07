@@ -93,6 +93,16 @@ payroll_employees
 
 Prisma also creates `_prisma_migrations` to track applied migrations. Column names retain their current casing.
 
+### Seed attendance for testing
+
+The attendance seed uses the existing `DATABASE_URL` in `payrollbe/.env`. From `payrollbe`, run:
+
+```powershell
+npm run db:seed:attendance
+```
+
+The script selects the sole company in the configured database. Edit `seedFrom` and `seedThrough` at the top of `prisma/seed-attendance.ts` to change the inclusive date range. The seed creates completed sessions for active employees on scheduled workdays in the company's time zone. It skips approved leave, applicable holidays, and any employee-day with an existing session, including an open clock-in. Generated records have the remark `Seeded test attendance`.
+
 ## 4. Verify and start
 
 ```powershell
