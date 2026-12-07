@@ -388,6 +388,48 @@ describe('leave balances and decisions', () => {
     );
   });
 
+  it('includes employee details in pending leave results', async () => {
+    const db = database();
+    db.leaveRequest.findMany.mockResolvedValue([
+      {
+        ...leave,
+        employee: {
+          id: 'employee',
+          employeeNo: 'EMP-001',
+          name: 'Alex Employee',
+          department: { id: 'department', code: 'OPS', name: 'Operations' },
+          position: {
+            id: 'position',
+            code: 'DEV',
+            title: 'Developer',
+            jobLevel: 'L2',
+          },
+        },
+        policy: {},
+        files: [],
+      },
+    ]);
+    db.leaveRequest.count.mockResolvedValue(1);
+
+    const result = await new LeaveService(db).pending(
+      { ...member, roles: ['OWNER'] },
+      { page: 1, pageSize: 20 },
+    );
+
+    expect(result.data[0].employee).toEqual({
+      id: 'employee',
+      employeeNo: 'EMP-001',
+      name: 'Alex Employee',
+      department: { id: 'department', code: 'OPS', name: 'Operations' },
+      position: {
+        id: 'position',
+        code: 'DEV',
+        title: 'Developer',
+        jobLevel: 'L2',
+      },
+    });
+  });
+
   it('uses statuses supplied by the pending-list caller', async () => {
     const db = database();
     db.leaveRequest.findMany.mockResolvedValue([]);
