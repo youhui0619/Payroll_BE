@@ -107,4 +107,13 @@ export class CommissionController {
   ) {
     return this.service.decideRecord(r.membership, id, d);
   }
+
+  @Post('records/:id/cancel')
+  @Roles('OWNER', 'HR', 'FINANCE')
+  cancelRecord(
+    @Req() r: TenantRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.cancelRecord(r.membership, id);
+  }
 }

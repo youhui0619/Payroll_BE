@@ -64,6 +64,7 @@ export const RECORD_STATUSES = [
   'PENDING',
   'READY_FOR_PAYROLL',
   'REJECTED',
+  'CANCELLED',
   'PAID',
 ] as const;
 

@@ -137,4 +137,20 @@ describe('CommissionService', () => {
       }),
     );
   });
+
+  it('cancels a pending commission record', async () => {
+    const db = database();
+    db.commissionPayrollRecord.findUnique.mockResolvedValue({
+      id: 'record', status: 'PENDING',
+    });
+    db.commissionPayrollRecord.update.mockResolvedValue({
+      id: 'record', status: 'CANCELLED', amount: new Prisma.Decimal('250'),
+      rate: null, calculationBasis: null, createdDate: new Date('2026-01-01'),
+    });
+    const result = await new CommissionService(db).cancelRecord(membership, 'record');
+    expect(db.commissionPayrollRecord.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: 'CANCELLED' }),
+    }));
+    expect(result.data.status).toBe('CANCELLED');
+  });
 });

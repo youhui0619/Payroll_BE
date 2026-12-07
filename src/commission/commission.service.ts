@@ -575,4 +575,34 @@ export class CommissionService {
       { isolationLevel: 'Serializable' },
     );
   }
+
+  async cancelRecord(m: Membership, id: string) {
+    return this.db.$transaction(
+      async (tx) => {
+        const row = await tx.commissionPayrollRecord.findUnique({
+          where: { companyId_id: { companyId: m.companyId, id } },
+        });
+        if (!row) throw new NotFoundException();
+        if (row.status !== 'PENDING')
+          fail(
+            'INVALID_STATE',
+            'Only pending commission records can be cancelled.',
+            409,
+          );
+        const data = await tx.commissionPayrollRecord.update({
+          where: { companyId_id: { companyId: m.companyId, id } },
+          data: {
+            status: 'CANCELLED',
+            approvedBy: null,
+            approvedAt: null,
+            approvalComment: null,
+          },
+          include: this.recordInclude,
+        });
+        await audit(tx, m, 'COMMISSION_RECORD_CANCELLED', id);
+        return { data: this.serializeRecord(data) };
+      },
+      { isolationLevel: 'Serializable' },
+    );
+  }
 }
