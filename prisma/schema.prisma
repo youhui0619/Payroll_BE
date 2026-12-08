@@ -74,6 +74,7 @@ model Company {
   overtimeAllocationEvents    OvertimeAllocationEvent[]
   commissionSettings          CommissionIncentiveSetting[]
   commissionRecords           CommissionPayrollRecord[]
+  employeeCommissions         EmployeeCommission[]
   notificationSettings        NotificationSettings?
   notifications               Notification[]
   regionalSettings            RegionalSettings?
@@ -189,6 +190,7 @@ model Employee {
   headedDepartments      Department[]                    @relation("HeadOfDepartment")
   overtimeRequests       OvertimeRequest[]
   commissionRecords      CommissionPayrollRecord[]
+  employeeCommissions    EmployeeCommission[]
 
   // Personal Information
   nricPassportNo String?
@@ -1189,6 +1191,36 @@ model CommissionPayrollRecord {
   @@index([companyId, employeeId, status])
   @@index([companyId, payrollRunId])
   @@map("commission_payroll_records")
+}
+
+model EmployeeCommission {
+  id                String    @id @default(uuid()) @db.Uuid
+  companyId         String    @db.Uuid
+  employeeId        String    @db.Uuid
+  code              String?
+  paymentMode       String    @default("ONE_TIME")
+  effectiveFrom     DateTime  @db.Date
+  effectiveTo       DateTime? @db.Date
+  amount            Decimal   @db.Decimal(14, 2)
+  referenceId       String?
+  description       String?
+  notes             String?
+  status            String    @default("PENDING")
+  approvedBy        String?   @db.Uuid
+  approvedAt        DateTime? @db.Timestamptz(3)
+  approvalComment   String?
+  paidAt            DateTime? @db.Timestamptz(3)
+  createdBy         String?   @db.Uuid
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @db.Timestamptz(3)
+  company           Company   @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  employee          Employee  @relation(fields: [companyId, employeeId], references: [companyId, id], onDelete: Restrict)
+
+  @@unique([companyId, id])
+  @@unique([companyId, code])
+  @@index([companyId, employeeId, status])
+  @@index([companyId, effectiveFrom, effectiveTo])
+  @@map("employee_commissions")
 }
 
 model CommissionAllocationEvent {

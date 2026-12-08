@@ -89,13 +89,28 @@ export class InputPreviewService {
     });
     if (claims.length > 400)
       fail('PAYROLL_INPUT_LIMIT', 'Too many allocated claims.');
-    const commissions = await tx.commissionPayrollRecord.findMany({
-      where: { companyId: m.companyId, employeeId, payrollRunId: runId },
+    const commissions = await tx.employeeCommission.findMany({
+      where: {
+        companyId: m.companyId,
+        employeeId,
+        status: 'APPROVED',
+        OR: [
+          {
+            paymentMode: 'ONE_TIME',
+            effectiveFrom: { gte: start, lt: next },
+          },
+          {
+            paymentMode: 'RECURRING',
+            effectiveFrom: { lt: next },
+            OR: [{ effectiveTo: null }, { effectiveTo: { gte: start } }],
+          },
+        ],
+      },
       orderBy: { id: 'asc' },
       take: 101,
     });
     if (commissions.length > 100)
-      fail('PAYROLL_INPUT_LIMIT', 'Too many allocated commission records.');
+      fail('PAYROLL_INPUT_LIMIT', 'Too many commission records for this payroll period.');
     const overtime = await tx.overtimeRequest.findMany({
       where: {
         companyId: m.companyId,

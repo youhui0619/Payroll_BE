@@ -432,12 +432,6 @@ export class CreateEmployeeDto {
   @IsString()
   @Length(1, 20)
   medicalLeavePeriod?: string;
-  @ApiPropertyOptional({ type: [String] })
-  @IsOptional()
-  @Transform(emptyStringAsUndefined)
-  @IsArray()
-  @IsString({ each: true })
-  commissionSettingCodes?: string[];
 }
 
 export class UpdateEmployeeDto extends PartialType(CreateEmployeeDto) {

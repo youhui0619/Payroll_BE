@@ -1,5 +1,5 @@
 import {
-  CommissionPayrollRecord,
+  EmployeeCommission,
   PayrollComponentDefinition,
   PayrollInput,
   Prisma,
@@ -52,6 +52,7 @@ const base = {
     definition('BASIC'),
     definition('UNPAID_LEAVE', 'DEDUCTION'),
     definition('BONUS'),
+    definition('COMMISSION'),
     definition('OT'),
   ],
   manualInputs: [manual],
@@ -61,16 +62,23 @@ describe('payroll input assembly', () => {
     id: 'commission',
     companyId: 'company',
     employeeId: 'employee',
-    payrollRunId: 'run',
-    status: 'READY_FOR_PAYROLL',
-    payrollEarningCode: 'BONUS',
-    payoutTiming: 'CURRENT_PAYROLL',
-    createdDate: new Date('2026-01-01'),
+    code: 'COM-2026-01-EMP-001-0001',
+    paymentMode: 'ONE_TIME',
+    effectiveFrom: new Date('2026-01-01'),
+    effectiveTo: null,
     amount: new Prisma.Decimal(200),
-    planCode: 'SALES',
-    planName: 'Saved plan',
+    description: 'Saved commission',
     referenceId: 'sale-1',
-  } as CommissionPayrollRecord;
+    notes: null,
+    status: 'APPROVED',
+    approvedBy: 'owner',
+    approvedAt: new Date('2026-01-01'),
+    approvalComment: null,
+    paidAt: null,
+    createdBy: 'owner',
+    createdAt: new Date('2026-01-01'),
+    updatedAt: new Date('2026-01-01'),
+  } as EmployeeCommission;
   it('adds the saved commission amount and source exactly once', () => {
     const result = assemblePayrollInputs({
       ...base,
@@ -80,7 +88,9 @@ describe('payroll input assembly', () => {
     expect(result.commissionSources[0]).toMatchObject({
       id: 'commission',
       amount: '200.00',
-      planName: 'Saved plan',
+      code: 'COM-2026-01-EMP-001-0001',
+      description: 'Saved commission',
+      payrollEarningCode: 'COMMISSION',
     });
     expect(result.lines.at(-1).source).toEqual({
       type: 'COMMISSION',
@@ -148,12 +158,9 @@ describe('payroll input assembly', () => {
   it.each([
     { companyId: 'foreign' },
     { employeeId: 'foreign' },
-    { payrollRunId: 'foreign' },
+    { effectiveFrom: new Date('2025-12-01') },
     { status: 'PAID' },
     { status: 'PENDING' },
-    { payoutTiming: 'SEPARATE_PAYOUT' },
-    { payoutTiming: 'NEXT_PAYROLL' },
-    { payrollEarningCode: 'BASIC' },
   ])('rejects ineligible commission %j', (change) => {
     expect(() =>
       assemblePayrollInputs({

@@ -525,9 +525,20 @@ export class PayrollExecutionService {
             'Only a published payroll run can be paid.',
             409,
           );
-        const count = await tx.payrollEmployee.count({
+        const payrollEmployees = await tx.payrollEmployee.findMany({
           where: { companyId: m.companyId, runId },
+          select: { snapshot: true },
         });
+        const commissionIds = [
+          ...new Set(
+            payrollEmployees.flatMap((row) => {
+              const sources = (row.snapshot as any)?.input?.commissionSources;
+              return Array.isArray(sources)
+                ? sources.map((source: any) => source.id).filter(Boolean)
+                : [];
+            }),
+          ),
+        ];
         const paidAt = d.paymentDate ? dateOnly(d.paymentDate) : new Date();
         await tx.claim.updateMany({
           where: {
@@ -542,14 +553,22 @@ export class PayrollExecutionService {
             paymentReference: d.paymentReference.trim(),
           },
         });
-        await tx.commissionPayrollRecord.updateMany({
-          where: {
-            companyId: m.companyId,
-            payrollRunId: runId,
-            status: 'READY_FOR_PAYROLL',
-          },
-          data: { status: 'PAID' },
-        });
+        const commissionPeriodStart = new Date(Date.UTC(run.year, run.month - 1, 1));
+        const commissionPeriodEnd = new Date(Date.UTC(run.year, run.month, 1));
+        if (commissionIds.length)
+          await tx.employeeCommission.updateMany({
+            where: {
+              companyId: m.companyId,
+              id: { in: commissionIds },
+              status: 'APPROVED',
+              paymentMode: 'ONE_TIME',
+              effectiveFrom: {
+                gte: commissionPeriodStart,
+                lt: commissionPeriodEnd,
+              },
+            },
+            data: { status: 'PAID', paidAt },
+          });
         await tx.overtimeRequest.updateMany({
           where: {
             companyId: m.companyId,
@@ -567,7 +586,7 @@ export class PayrollExecutionService {
           },
         });
         await audit(tx, m, 'PAYROLL_PAID', runId);
-        return this.executionResponse(updated, count);
+        return this.executionResponse(updated, payrollEmployees.length);
       },
       { isolationLevel: 'Serializable' },
     );

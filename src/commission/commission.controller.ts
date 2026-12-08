@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -15,9 +16,7 @@ import { DecisionDto } from '../common/domain';
 import {
   CommissionRecordDto,
   CommissionRecordQueryDto,
-  CommissionSettingDto,
-  CommissionSettingQueryDto,
-  UpdateCommissionSettingDto,
+  UpdateCommissionRecordDto,
 } from './commission.dto';
 import { CommissionService } from './commission.service';
 
@@ -26,44 +25,6 @@ import { CommissionService } from './commission.service';
 @Controller('commission')
 export class CommissionController {
   constructor(private service: CommissionService) {}
-
-  @Get('settings')
-  settings(@Req() r: TenantRequest, @Query() q: CommissionSettingQueryDto) {
-    return this.service.listSettings(r.membership, q);
-  }
-
-  @Get('settings/:id')
-  settingDetail(
-    @Req() r: TenantRequest,
-    @Param('id', ParseUUIDPipe) id: string,
-  ) {
-    return this.service.setting(r.membership, id);
-  }
-
-  @Post('settings')
-  @Roles('OWNER', 'HR', 'FINANCE')
-  createSetting(@Req() r: TenantRequest, @Body() d: CommissionSettingDto) {
-    return this.service.createSetting(r.membership, d);
-  }
-
-  @Patch('settings/:id')
-  @Roles('OWNER', 'HR', 'FINANCE')
-  updateSetting(
-    @Req() r: TenantRequest,
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() d: UpdateCommissionSettingDto,
-  ) {
-    return this.service.updateSetting(r.membership, id, d);
-  }
-
-  @Post('settings/:id/deactivate')
-  @Roles('OWNER', 'HR', 'FINANCE')
-  deactivateSetting(
-    @Req() r: TenantRequest,
-    @Param('id', ParseUUIDPipe) id: string,
-  ) {
-    return this.service.deactivateSetting(r.membership, id);
-  }
 
   @Get('records/pending')
   @Roles('OWNER', 'HR', 'FINANCE')
@@ -88,14 +49,31 @@ export class CommissionController {
 
   @Get('records/:id')
   @Roles('OWNER', 'HR', 'FINANCE')
-  @ApiOperation({
-    summary: 'Read a commission record and its calculation snapshot.',
-  })
+  @ApiOperation({ summary: 'Read an employee commission entry.' })
   recordDetail(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.service.record(r.membership, id);
+  }
+
+  @Patch('records/:id')
+  @Roles('OWNER', 'HR', 'FINANCE')
+  updateRecord(
+    @Req() r: TenantRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() d: UpdateCommissionRecordDto,
+  ) {
+    return this.service.updateRecord(r.membership, id, d);
+  }
+
+  @Delete('records/:id')
+  @Roles('OWNER', 'HR', 'FINANCE')
+  deleteRecord(
+    @Req() r: TenantRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.service.deleteRecord(r.membership, id);
   }
 
   @Post('records/:id/decision')

@@ -12,8 +12,6 @@ import { PayrollRosterController } from './payroll-roster.controller';
 import { PayrollRosterService } from './payroll-roster.service';
 import { CalculationPreviewController } from './calculation-preview.controller';
 import { CalculationPreviewService } from './calculation-preview.service';
-import { CommissionAllocationController } from './commission-allocation.controller';
-import { CommissionAllocationService } from './commission-allocation.service';
 import { OvertimeAllocationModule } from './overtime-allocation.module';
 import { PayrollExecutionController } from './payroll-execution.controller';
 import { PayslipController } from './payslip.controller';
@@ -42,7 +40,6 @@ import { NumberingModule } from '../numbering/numbering.module';
     PayrollController,
     PayrollRosterController,
     CalculationPreviewController,
-    CommissionAllocationController,
     PayrollExecutionController,
     PayslipController,
     PayrollRegisterController,
@@ -54,7 +51,6 @@ import { NumberingModule } from '../numbering/numbering.module';
     InputPreviewService,
     PayrollRosterService,
     CalculationPreviewService,
-    CommissionAllocationService,
     PayrollExecutionService,
     StatutoryExportService,
     PayrollAdjustmentsService,

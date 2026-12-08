@@ -1,6 +1,6 @@
 import {
   Claim,
-  CommissionPayrollRecord,
+  EmployeeCommission,
   PayrollComponentDefinition,
   PayrollInput,
   Prisma,
@@ -133,7 +133,7 @@ export function assemblePayrollInputs(input: {
   definitions: readonly PayrollComponentDefinition[];
   manualInputs: readonly PayrollInput[];
   claims?: readonly Claim[];
-  commissions?: readonly CommissionPayrollRecord[];
+  commissions?: readonly EmployeeCommission[];
   overtime?: readonly OvertimeInput[];
   employeeOvertime?: {
     includeOvertime: boolean;
@@ -308,8 +308,8 @@ export function assemblePayrollInputs(input: {
   }
   const commissionSources: {
     id: string;
-    planCode: string;
-    planName: string | null;
+    code: string | null;
+    description: string | null;
     payrollEarningCode: string;
     amount: string;
     referenceId: string | null;
@@ -318,43 +318,36 @@ export function assemblePayrollInputs(input: {
     if (settings?.includeCommissionAndIncentives === false)
       fail(
         'PAYROLL_COMPONENT_DISABLED',
-        'Commission and incentives are disabled in payroll settings; release the allocation or enable them.',
+        'Commission and incentives are disabled in payroll settings.',
         409,
       );
     if (
       record.companyId !== input.companyId ||
       record.employeeId !== input.employeeId ||
-      record.payrollRunId !== input.runId ||
-      record.status !== 'READY_FOR_PAYROLL'
+      record.status !== 'APPROVED'
     )
       fail(
         'INVALID_PAYROLL_COMMISSION',
-        'Only ready commissions allocated to this employee and run can be included.',
+        'Only approved commissions for this employee can be included.',
       );
-    const earliest = new Date(
-      Date.UTC(
-        record.createdDate.getUTCFullYear(),
-        record.createdDate.getUTCMonth() +
-          (record.payoutTiming === 'NEXT_PAYROLL' ? 1 : 0),
-        1,
-      ),
-    );
-    if (
-      !['CURRENT_PAYROLL', 'NEXT_PAYROLL'].includes(
-        record.payoutTiming ?? '',
-      ) ||
-      month < earliest
-    )
+    const nextMonth = new Date(Date.UTC(input.salary.year, input.salary.month, 1));
+    const inPeriod =
+      record.paymentMode === 'ONE_TIME'
+        ? record.effectiveFrom >= month && record.effectiveFrom < nextMonth
+        : record.effectiveFrom < nextMonth &&
+          (!record.effectiveTo || record.effectiveTo >= month);
+    if (!inPeriod)
       fail(
         'COMMISSION_PERIOD_INELIGIBLE',
-        'The saved commission payout timing does not permit this payroll month.',
+        'The commission effective dates do not cover this payroll month.',
       );
-    if (['BASIC', 'UNPAID_LEAVE'].includes(record.payrollEarningCode))
+    const payrollEarningCode = 'COMMISSION';
+    if (['BASIC', 'UNPAID_LEAVE'].includes(payrollEarningCode))
       fail(
         'RESERVED_PAYROLL_COMPONENT',
         'Commissions require their own earning component.',
       );
-    const definition = resolve(record.payrollEarningCode);
+    const definition = resolve(payrollEarningCode);
     if (
       definition.kind !== 'EARNING' ||
       !definition.affectsGross ||
@@ -372,9 +365,9 @@ export function assemblePayrollInputs(input: {
     );
     commissionSources.push({
       id: record.id,
-      planCode: record.planCode,
-      planName: record.planName,
-      payrollEarningCode: record.payrollEarningCode,
+      code: record.code,
+      description: record.description,
+      payrollEarningCode,
       amount: record.amount.toFixed(2),
       referenceId: record.referenceId,
     });

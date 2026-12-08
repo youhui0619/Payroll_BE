@@ -75,15 +75,15 @@ export class InputPreviewDataDto {
       type: 'object',
       properties: {
         id: { type: 'string', format: 'uuid' },
-        planCode: { type: 'string' },
-        planName: { type: 'string', nullable: true },
+        code: { type: 'string', nullable: true },
+        description: { type: 'string', nullable: true },
         payrollEarningCode: { type: 'string' },
         amount: { type: 'string' },
         referenceId: { type: 'string', nullable: true },
       },
     },
     description:
-      'Allocated ready commission records; amounts and plan labels come from saved records, not current plan settings.',
+      'Approved employee commission entries whose effective dates cover this payroll period.',
   })
   commissionSources: Record<string, unknown>[];
   @ApiProperty({

@@ -5,7 +5,6 @@ import { AttendanceAdjustmentQueryDto } from '../attendance/attendance.dto';
 import { ClaimTypeDto } from '../claims/claims.dto';
 import {
   CommissionRecordDto,
-  CommissionSettingDto,
 } from '../commission/commission.dto';
 import { CreateEmployeeDto } from '../employees/employees.dto';
 import { EmployeeImportRowDto } from '../employees/employee-import.dto';
@@ -50,28 +49,17 @@ describe('nullable input normalization', () => {
     expect(claimType.effectiveTo).toBeNull();
     await expectValid(claimType);
 
-    const commissionSetting = plainToInstance(CommissionSettingDto, {
-      code: 'SALES',
-      name: 'Sales commission',
-      commissionType: 'SALES_COMMISSION',
-      calculationMethod: 'PERCENTAGE_OF_SALES',
-      rate: '',
-      amount: '',
-      description: '',
-      payrollEarningCode: 'COMM',
-    });
-    expect(commissionSetting.rate).toBeNull();
-    expect(commissionSetting.amount).toBeNull();
-    expect(commissionSetting.description).toBeNull();
-    await expectValid(commissionSetting);
-
     const commissionRecord = plainToInstance(CommissionRecordDto, {
       employeeId: '11111111-1111-4111-8111-111111111111',
-      calculationBasis: '',
+      amount: '100.00',
+      effectiveFrom: '2026-01-01',
+      effectiveTo: '',
+      description: '',
       referenceId: '',
       notes: '',
     });
-    expect(commissionRecord.calculationBasis).toBeNull();
+    expect(commissionRecord.effectiveTo).toBeUndefined();
+    expect(commissionRecord.description).toBeNull();
     expect(commissionRecord.referenceId).toBeNull();
     expect(commissionRecord.notes).toBeNull();
     await expectValid(commissionRecord);
