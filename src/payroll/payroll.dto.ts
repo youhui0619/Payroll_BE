@@ -107,6 +107,48 @@ export class PayrollSettingsDto {
   @Transform(emptyStringAsUndefined)
   @IsBoolean()
   includeCommissionAndIncentives?: boolean;
+  @ApiPropertyOptional({ nullable: true, maxLength: 200 })
+  @IsOptional()
+  @Transform(emptyStringAsNull)
+  @IsString()
+  @Length(1, 200)
+  payslipNumberFormat?: string | null;
+  @ApiPropertyOptional({ nullable: true, maxLength: 200 })
+  @IsOptional()
+  @Transform(emptyStringAsNull)
+  @IsString()
+  @Length(1, 200)
+  leaveNumberFormat?: string | null;
+  @ApiPropertyOptional({ nullable: true, maxLength: 200 })
+  @IsOptional()
+  @Transform(emptyStringAsNull)
+  @IsString()
+  @Length(1, 200)
+  basicSalaryNumberFormat?: string | null;
+  @ApiPropertyOptional({ nullable: true, maxLength: 200 })
+  @IsOptional()
+  @Transform(emptyStringAsNull)
+  @IsString()
+  @Length(1, 200)
+  overtimeNumberFormat?: string | null;
+  @ApiPropertyOptional({ nullable: true, maxLength: 200 })
+  @IsOptional()
+  @Transform(emptyStringAsNull)
+  @IsString()
+  @Length(1, 200)
+  claimsAndAllowanceNumberFormat?: string | null;
+  @ApiPropertyOptional({ nullable: true, maxLength: 200 })
+  @IsOptional()
+  @Transform(emptyStringAsNull)
+  @IsString()
+  @Length(1, 200)
+  bonusNumberFormat?: string | null;
+  @ApiPropertyOptional({ nullable: true, maxLength: 200 })
+  @IsOptional()
+  @Transform(emptyStringAsNull)
+  @IsString()
+  @Length(1, 200)
+  commissionAndIncentivesNumberFormat?: string | null;
   @ApiPropertyOptional({ nullable: true })
   @IsOptional()
   @Transform(emptyStringAsNull)

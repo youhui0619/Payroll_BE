@@ -50,6 +50,7 @@ import {
   syncCompanyLeaveEntitlements,
 } from './leave-accrual';
 import { normalizeLeavePolicyCode } from './leave-policy-code';
+import { NumberingService } from '../numbering/numbering.service';
 const pending: RequestStatus[] = ['PENDING'];
 const defaultPendingListStatuses: RequestStatus[] = ['PENDING'];
 const decimalNumber = (value: Prisma.Decimal | null | undefined) =>
@@ -81,7 +82,10 @@ export function workingDays(
 }
 @Injectable()
 export class LeaveService {
-  constructor(private db: Database) {}
+  constructor(
+    private db: Database,
+    private numbering: NumberingService = new NumberingService(),
+  ) {}
 
   private serializeRequest(row: any) {
     return {
@@ -138,6 +142,10 @@ export class LeaveService {
         companyId: m.companyId,
         active: true,
         OR: [{ id: employeeIdentifier }, { employeeNo: employeeIdentifier }],
+      },
+      include: {
+        department: { select: { code: true } },
+        position: { select: { code: true } },
       },
     });
     if (!employee) throw new NotFoundException('Active employee not found.');
@@ -1254,6 +1262,52 @@ export class LeaveService {
           policy.approval === 'NO_APPROVAL' || autoApprove
             ? 'APPROVED'
             : 'PENDING';
+        const [department, position] = await Promise.all([
+          employee.departmentId
+            ? tx.department.findUnique({
+                where: {
+                  companyId_id: {
+                    companyId: m.companyId,
+                    id: employee.departmentId,
+                  },
+                },
+                select: { code: true },
+              })
+            : null,
+          employee.positionId
+            ? tx.position.findUnique({
+                where: {
+                  companyId_id: {
+                    companyId: m.companyId,
+                    id: employee.positionId,
+                  },
+                },
+                select: { code: true },
+              })
+            : null,
+        ]);
+        const payrollSettings = await tx.payrollSettings.findUnique({
+          where: { companyId: m.companyId },
+          select: { leaveNumberFormat: true },
+        });
+        const reference = await this.numbering.generate({
+          tx,
+          companyId: m.companyId,
+          counterType: 'LEAVE',
+          scopeKey: policy.id,
+          format:
+            payrollSettings?.leaveNumberFormat ??
+            '{LEAVE_CODE}-{YYYY}-{NUMBERING}',
+          tokens: {
+            LEAVE_CODE: normalizeLeavePolicyCode(policy.code),
+            YYYY: start.getUTCFullYear(),
+            MM: String(start.getUTCMonth() + 1).padStart(2, '0'),
+            EMPLOYEE_ID: employee.employeeNo,
+            EMPLOYEE_NO: employee.employeeNo,
+            DEPARTMENT_CODE: department?.code ?? '',
+            POSITION_CODE: position?.code ?? '',
+          },
+        });
         const data = await tx.leaveRequest.create({
           data: {
             companyId: m.companyId,
@@ -1265,7 +1319,7 @@ export class LeaveService {
             halfDay: d.halfDay,
             days: d.halfDay ? '0.50' : String(days),
             reason: d.reason,
-            ...(d.reference !== undefined ? { reference: d.reference } : {}),
+            reference,
             managerId: manager?.id ?? null,
             approval: policy.approval,
             paid: policy.paid,

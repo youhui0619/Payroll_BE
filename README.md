@@ -86,6 +86,7 @@ statutory_rulesets
 employee_payroll_profiles
 employee_payroll_profile_versions
 payroll_settings
+company_number_counters
 payroll_component_definitions
 payroll_runs
 payroll_employees

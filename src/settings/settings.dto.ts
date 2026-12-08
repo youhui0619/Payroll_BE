@@ -117,12 +117,6 @@ export class PayslipSettingsDto {
   @Transform(emptyStringAsUndefined)
   @IsString()
   @Length(1, 200)
-  payslipNumberFormat?: string;
-  @ApiPropertyOptional()
-  @IsOptional()
-  @Transform(emptyStringAsUndefined)
-  @IsString()
-  @Length(1, 200)
   pdfFilenameFormat?: string;
   @ApiPropertyOptional()
   @IsOptional()

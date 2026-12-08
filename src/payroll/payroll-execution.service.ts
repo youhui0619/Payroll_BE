@@ -14,6 +14,7 @@ import { PayrollRegisterQueryDto } from './payroll-register.dto';
 import { createNotificationInTransaction } from '../notifications/notifications.service';
 import { renderPayslipPdf } from './payslip-pdf';
 import { csv } from '../reports/reports.utils';
+import { NumberingService } from '../numbering/numbering.service';
 
 const jsonValue = (value: unknown) =>
   JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
@@ -25,6 +26,7 @@ export class PayrollExecutionService {
   constructor(
     private db: Database,
     private calculations: CalculationPreviewService,
+    private numbering: NumberingService = new NumberingService(),
   ) {}
 
   private async leaveBalances(
@@ -397,9 +399,19 @@ export class PayrollExecutionService {
             'Calculate payroll before publication.',
             409,
           );
-        const settings = await tx.payslipSettings.findUnique({
+        const payslipSettings = await tx.payslipSettings.findUnique({
           where: { companyId: m.companyId },
         });
+        const snapshotPayrollSettings = run.settingsSnapshot as Record<
+          string,
+          any
+        > | null;
+        const payrollSettings =
+          snapshotPayrollSettings?.payslipNumberFormat !== undefined
+            ? snapshotPayrollSettings
+            : await tx.payrollSettings.findUnique({
+                where: { companyId: m.companyId },
+              });
         const memberships = await tx.membership.findMany({
           where: {
             companyId: m.companyId,
@@ -414,13 +426,22 @@ export class PayrollExecutionService {
             .map((membership) => [membership.employeeId!, membership.userId]),
         );
         const format =
-          settings?.payslipNumberFormat ?? 'PAY-{YYYY}-{MM}-{EMPLOYEE_ID}';
+          payrollSettings?.payslipNumberFormat ??
+          'PAY-{YYYY}-{MM}-{EMPLOYEE_ID}';
         const publishedAt = new Date();
         for (const row of rows) {
-          const number = format
-            .replaceAll('{YYYY}', String(run.year))
-            .replaceAll('{MM}', String(run.month).padStart(2, '0'))
-            .replaceAll('{EMPLOYEE_ID}', row.employee.employeeNo);
+          const number = await this.numbering.generate({
+            tx,
+            companyId: m.companyId,
+            counterType: 'PAYSLIP',
+            format,
+            tokens: {
+              YYYY: run.year,
+              MM: String(run.month).padStart(2, '0'),
+              EMPLOYEE_ID: row.employee.employeeNo,
+              EMPLOYEE_NO: row.employee.employeeNo,
+            },
+          });
           await tx.payrollEmployee.update({
             where: {
               companyId_runId_employeeId: {
@@ -434,37 +455,37 @@ export class PayrollExecutionService {
               publishedAt,
               snapshot: jsonValue({
                 ...(row.snapshot as Record<string, unknown>),
-                payslipSettings: settings
+                payslipSettings: payslipSettings
                   ? {
-                      pageSize: settings.pageSize,
-                      pageOrientation: settings.pageOrientation,
-                      pdfFilenameFormat: settings.pdfFilenameFormat,
-                      passwordProtectedPdf: settings.passwordProtectedPdf,
-                      employeeVisibility: settings.employeeVisibility,
-                      notifyEmployees: settings.notifyEmployees,
-                      employeeDetails: settings.employeeDetails,
-                      departmentAndPosition: settings.departmentAndPosition,
-                      employmentType: settings.employmentType,
-                      payPeriodAndPaymentDate: settings.payPeriodAndPaymentDate,
-                      salaryAndEarnings: settings.salaryAndEarnings,
-                      itemizedDeductions: settings.itemizedDeductions,
-                      employerContributions: settings.employerContributions,
-                      yearToDateTotals: settings.yearToDateTotals,
-                      leaveBalance: settings.leaveBalance,
-                      employeeExpensesList: settings.employeeExpensesList,
-                      dailyAttendanceRecord: settings.dailyAttendanceRecord,
-                      leaveList: settings.leaveList,
-                      bankAccountDetails: settings.bankAccountDetails,
-                      maskBankAccountNumber: settings.maskBankAccountNumber,
-                      displayFooterMessage: settings.displayFooterMessage,
-                      footerText: settings.footerText,
+                      pageSize: payslipSettings.pageSize,
+                      pageOrientation: payslipSettings.pageOrientation,
+                      pdfFilenameFormat: payslipSettings.pdfFilenameFormat,
+                      passwordProtectedPdf: payslipSettings.passwordProtectedPdf,
+                      employeeVisibility: payslipSettings.employeeVisibility,
+                      notifyEmployees: payslipSettings.notifyEmployees,
+                      employeeDetails: payslipSettings.employeeDetails,
+                      departmentAndPosition: payslipSettings.departmentAndPosition,
+                      employmentType: payslipSettings.employmentType,
+                      payPeriodAndPaymentDate: payslipSettings.payPeriodAndPaymentDate,
+                      salaryAndEarnings: payslipSettings.salaryAndEarnings,
+                      itemizedDeductions: payslipSettings.itemizedDeductions,
+                      employerContributions: payslipSettings.employerContributions,
+                      yearToDateTotals: payslipSettings.yearToDateTotals,
+                      leaveBalance: payslipSettings.leaveBalance,
+                      employeeExpensesList: payslipSettings.employeeExpensesList,
+                      dailyAttendanceRecord: payslipSettings.dailyAttendanceRecord,
+                      leaveList: payslipSettings.leaveList,
+                      bankAccountDetails: payslipSettings.bankAccountDetails,
+                      maskBankAccountNumber: payslipSettings.maskBankAccountNumber,
+                      displayFooterMessage: payslipSettings.displayFooterMessage,
+                      footerText: payslipSettings.footerText,
                     }
                   : null,
               }),
             },
           });
           const userId = userByEmployee.get(row.employeeId);
-          if (settings?.notifyEmployees !== false && userId)
+          if (payslipSettings?.notifyEmployees !== false && userId)
             await createNotificationInTransaction(tx, {
               companyId: m.companyId,
               userId,

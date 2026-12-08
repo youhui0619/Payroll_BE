@@ -24,6 +24,7 @@ import { StatutoryExportController } from './statutory-export.controller';
 import { StatutoryExportService } from './statutory-export.service';
 import { PayrollAdjustmentsController } from './payroll-adjustments.controller';
 import { PayrollAdjustmentsService } from './payroll-adjustments.service';
+import { NumberingModule } from '../numbering/numbering.module';
 
 @Module({
   imports: [
@@ -35,6 +36,7 @@ import { PayrollAdjustmentsService } from './payroll-adjustments.service';
     TaxExpensesModule,
     OvertimeAllocationModule,
     NotificationsModule,
+    NumberingModule,
   ],
   controllers: [
     PayrollController,

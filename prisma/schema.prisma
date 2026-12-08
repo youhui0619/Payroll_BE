@@ -67,6 +67,7 @@ model Company {
   statutoryRules              StatutoryRuleset[]
   payrollSettings             PayrollSettings?
   payslipSettings             PayslipSettings?
+  numberCounters              CompanyNumberCounter[]
   payrollRuns                 PayrollRun[]
   payrollComponentDefinitions PayrollComponentDefinition[]
   overtimeRequests            OvertimeRequest[]
@@ -856,6 +857,13 @@ model PayrollSettings {
   includeClaimsAndAllowance       Boolean  @default(true)
   includeBonus                    Boolean  @default(true)
   includeCommissionAndIncentives  Boolean  @default(true)
+  payslipNumberFormat             String?
+  leaveNumberFormat               String?
+  basicSalaryNumberFormat         String?
+  overtimeNumberFormat            String?
+  claimsAndAllowanceNumberFormat  String?
+  bonusNumberFormat               String?
+  commissionAndIncentivesNumberFormat String?
   standardWorkingHoursPerDay      Decimal? @default(8) @db.Decimal(5, 2)
   minimumOvertimeDuration         String   @default("NONE")
   normalWorkingDayMultiplier      Decimal? @default(1.5) @db.Decimal(5, 2)
@@ -881,6 +889,21 @@ model PayrollSettings {
   company                         Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
 
   @@map("payroll_settings")
+}
+
+model CompanyNumberCounter {
+  id           String   @id @default(uuid()) @db.Uuid
+  companyId    String   @db.Uuid
+  counterType  String
+  scopeKey     String   @default("GLOBAL")
+  currentValue Int      @default(0)
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+  company      Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+
+  @@unique([companyId, counterType, scopeKey])
+  @@index([companyId, counterType])
+  @@map("company_number_counters")
 }
 
 model PayrollComponentDefinition {
@@ -1019,7 +1042,6 @@ model PayslipSettings {
   companyId               String   @unique @db.Uuid
   pageSize                String   @default("A4")
   pageOrientation         String   @default("PORTRAIT")
-  payslipNumberFormat     String   @default("PAY-{YYYY}-{MM}-{EMPLOYEE_ID}")
   pdfFilenameFormat       String   @default("{EMPLOYEE_ID}-{YYYY}-{MM}-payslip")
   passwordProtectedPdf    Boolean  @default(false)
   companyLogo             Boolean  @default(true)

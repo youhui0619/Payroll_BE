@@ -126,6 +126,16 @@ export class PayrollService {
   }
 
   async saveSettings(m: Membership, d: PayrollSettingsDto) {
+    if (
+      d.leaveNumberFormat &&
+      (!d.leaveNumberFormat.includes('{LEAVE_CODE}') ||
+        !d.leaveNumberFormat.includes('{NUMBERING}'))
+    )
+      fail(
+        'INVALID_LEAVE_NUMBER_FORMAT',
+        'Leave number format must include {LEAVE_CODE} and {NUMBERING}.',
+        400,
+      );
     const payrollCutoffDay = d.payrollCutoffDay ?? d.cutoffDay;
     const scheduledPayDate = d.scheduledPayDate ?? d.payDay;
     if (payrollCutoffDay === undefined || scheduledPayDate === undefined)
@@ -156,6 +166,17 @@ export class PayrollService {
       payDay: legacyDay(scheduledPayDate),
       payrollCutoffDay: String(payrollCutoffDay),
       scheduledPayDate: String(scheduledPayDate),
+      ...(d.includeBasicSalary === false
+        ? { basicSalaryNumberFormat: null }
+        : {}),
+      ...(d.includeOvertime === false ? { overtimeNumberFormat: null } : {}),
+      ...(d.includeClaimsAndAllowance === false
+        ? { claimsAndAllowanceNumberFormat: null }
+        : {}),
+      ...(d.includeBonus === false ? { bonusNumberFormat: null } : {}),
+      ...(d.includeCommissionAndIncentives === false
+        ? { commissionAndIncentivesNumberFormat: null }
+        : {}),
       ...(decimalFields.standardWorkingHoursPerDay !== undefined
         ? {
             standardWorkingHoursPerDay:
