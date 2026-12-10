@@ -5,7 +5,9 @@ import {
   EMPLOYMENT_TYPE_VALUES,
   type EmploymentType,
 } from '../src/workforce/employment-types';
-import { accrualDays } from '../src/leave/leave-accrual';
+import { leaveCycle, leaveEntitlement } from '../src/leave/leave-accrual';
+import { balanceEmployeeFields } from '../src/leave/leave-balance';
+import { localDate } from '../src/common/domain';
 import { provisionStatutoryRules } from '../src/payroll/statutory-rules.provision';
 
 const day = (value: string) => new Date(`${value}T00:00:00.000Z`);
@@ -915,20 +917,14 @@ async function seed() {
               { resignationDate: { gte: accrualStart } },
             ],
           },
-          select: {
-            id: true,
-            joinedDate: true,
-            resignationDate: true,
-            employmentType: true,
-            employmentStatus: true,
-            active: true,
-            leavePolicyCodes: true,
-          },
+          select: balanceEmployeeFields,
         }),
       ]);
+      const asOf = day(localDate(new Date(), company.timezone));
       for (const employee of accrualEmployees) {
         for (const policy of accrualPolicies) {
-          const amount = accrualDays(policy, employee, 2026);
+          const cycle = leaveCycle(policy, employee, accrualEnd, company.financialYearStartMonth);
+          const amount = leaveEntitlement(policy, employee, cycle, asOf).earned;
           if (amount.isZero()) continue;
           const idempotencyKey = `seed:accrual:2026:${employee.id}:${policy.id}`;
           await tx.leaveLedger.upsert({

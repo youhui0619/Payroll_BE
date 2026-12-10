@@ -1,3 +1,4 @@
+import { dateOnly, localDate } from '../common/domain';
 import { Prisma } from '@prisma/client';
 import { normalizeLeavePolicyCode } from './leave-policy-code';
 
@@ -8,6 +9,7 @@ type Policy = {
   serviceEntitlementTiers: Prisma.JsonValue | null;
   entitlementCalculationMethod: string;
   entitlementGrantMethod: string;
+  leaveYear?: string;
   eligibility: string;
   carryForwardPolicy: string;
   maximumCarryForward: Prisma.Decimal | null;
@@ -174,68 +176,181 @@ export function entitlementForService(policy: Policy, serviceYears: number) {
   return policy.defaultEntitlement ?? new Prisma.Decimal(0);
 }
 
-function employedWindow(employee: Employee, policy: Policy, year: number) {
-  const startOfYear = new Date(Date.UTC(year, 0, 1));
-  const endOfYear = new Date(Date.UTC(year, 11, 31));
-  const employmentStatus = employee.employmentStatus?.trim().toUpperCase();
-  const ended = ['RESIGNED', 'TERMINATED', 'RETIRED'].includes(
-    employmentStatus ?? '',
-  );
-  if ((!employee.active || ended) && !employee.resignationDate) return null;
-  const startCandidates = [startOfYear, employee.joinedDate];
-  if (policy.effectiveFrom) startCandidates.push(policy.effectiveFrom);
-  const start = new Date(
-    Math.max(...startCandidates.map((value) => value.getTime())),
-  );
-  const endCandidates = [endOfYear];
-  if (employee.resignationDate) endCandidates.push(employee.resignationDate);
-  if (policy.effectiveTo) endCandidates.push(policy.effectiveTo);
-  const end = new Date(
-    Math.min(...endCandidates.map((value) => value.getTime())),
-  );
-  return end < start ? null : { start, end, startOfYear, endOfYear };
+// The ledger year identifies the calendar year in which the policy cycle begins.
+export function leaveCycle(
+  policy: Policy,
+  employee: Employee,
+  date: Date,
+  fiscalMonth = 1,
+) {
+  const startIn = (year: number) => {
+    if (policy.leaveYear === 'EMPLOYMENT_ANNIVERSARY')
+      return dateAtYear(employee.joinedDate, year);
+    return new Date(
+      Date.UTC(year, policy.leaveYear === 'FINANCIAL' ? fiscalMonth - 1 : 0, 1),
+    );
+  };
+  let year = date.getUTCFullYear();
+  if (date < startIn(year)) year--;
+  const start = startIn(year);
+  const end = new Date(startIn(year + 1).getTime() - dayMs);
+  return { start, end };
 }
 
-export function accrualDays(policy: Policy, employee: Employee, year: number) {
-  const applicablePolicy = employeePolicy(policy, employee);
+export function leaveEntitlement(
+  policy: Policy,
+  employee: Employee,
+  cycle: { start: Date; end: Date },
+  asOf: Date,
+) {
+  const zero = new Prisma.Decimal(0);
+  const manual = policy.entitlementGrantMethod === 'MANUAL';
+  const empty = { earned: zero, future: manual ? null : zero };
+  const ended = ['RESIGNED', 'TERMINATED', 'RETIRED'].includes(
+    employee.employmentStatus?.trim().toUpperCase() ?? '',
+  );
   if (
-    applicablePolicy.active === false ||
-    applicablePolicy.entitlementGrantMethod === 'MANUAL' ||
-    !eligibleForPolicy(applicablePolicy, employee)
+    manual ||
+    policy.active === false ||
+    !eligibleForPolicy(policy, employee) ||
+    ((!employee.active || ended) && !employee.resignationDate)
   )
-    return new Prisma.Decimal(0);
-  const window = employedWindow(employee, applicablePolicy, year);
-  if (!window) return new Prisma.Decimal(0);
+    return empty;
+
+  const start = new Date(
+    Math.max(
+      +cycle.start,
+      +employee.joinedDate,
+      +(policy.effectiveFrom ?? cycle.start),
+    ),
+  );
+  const end = new Date(
+    Math.min(
+      +cycle.end,
+      +(employee.resignationDate ?? cycle.end),
+      +(policy.effectiveTo ?? cycle.end),
+    ),
+  );
+  if (end < start) return empty;
+
+  const applicable = employeePolicy(policy, employee);
   const full =
-    applicablePolicy.entitlementCalculationMethod === 'SERVICE'
+    applicable.entitlementCalculationMethod === 'SERVICE'
       ? entitlementForService(
-          applicablePolicy,
-          completedServiceYears(employee.joinedDate, window.endOfYear),
+          applicable,
+          completedServiceYears(employee.joinedDate, cycle.end),
         )
-      : (applicablePolicy.defaultEntitlement ?? new Prisma.Decimal(0));
-  if (full.isZero()) return full;
-  if (applicablePolicy.entitlementGrantMethod === 'MONTHLY_ACCRUAL') {
-    let months = 0;
-    for (let month = 0; month < 12; month += 1) {
-      const monthStart = new Date(Date.UTC(year, month, 1));
-      const monthEnd = new Date(Date.UTC(year, month + 1, 0));
-      if (window.start <= monthEnd && window.end >= monthStart) months += 1;
+      : (applicable.defaultEntitlement ?? zero);
+  function earnedThrough(date: Date) {
+    if (date < start) return zero;
+    const through = date < end ? date : end;
+    if (applicable.entitlementGrantMethod === 'MONTHLY_ACCRUAL') {
+      // A cycle starting mid-month has twelve monthly periods anchored to its start day.
+      const monthIndex = (day: Date) => {
+        const elapsed =
+          (day.getUTCFullYear() - cycle.start.getUTCFullYear()) * 12 +
+          day.getUTCMonth() -
+          cycle.start.getUTCMonth();
+        const lastDay = new Date(
+          Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 0),
+        ).getUTCDate();
+        return Math.min(
+          11,
+          elapsed -
+            Number(
+              day.getUTCDate() < Math.min(cycle.start.getUTCDate(), lastDay),
+            ),
+        );
+      };
+      return full
+        .times(monthIndex(through) - monthIndex(start) + 1)
+        .div(12)
+        .toDecimalPlaces(2);
     }
-    return full.div(12).times(months).toDecimalPlaces(2);
+    if (applicable.entitlementGrantMethod === 'SERVICE_ANNIVERSARY') {
+      let anniversary = dateAtYear(employee.joinedDate, start.getUTCFullYear());
+      if (anniversary < start)
+        anniversary = dateAtYear(
+          employee.joinedDate,
+          start.getUTCFullYear() + 1,
+        );
+      return anniversary <= through ? full : zero;
+    }
+    return full;
   }
-  if (applicablePolicy.entitlementGrantMethod === 'SERVICE_ANNIVERSARY') {
-    const anniversary = dateAtYear(employee.joinedDate, year);
-    return anniversary >= window.start && anniversary <= window.end
-      ? full
-      : new Prisma.Decimal(0);
-  }
-  const employedDays =
-    Math.floor((window.end.getTime() - window.start.getTime()) / dayMs) + 1;
-  const yearDays =
-    Math.floor(
-      (window.endOfYear.getTime() - window.startOfYear.getTime()) / dayMs,
-    ) + 1;
-  return full.times(employedDays).div(yearDays).toDecimalPlaces(2);
+  const earned = earnedThrough(asOf);
+  return { earned, future: earnedThrough(end).minus(earned) };
+}
+
+export function accrualDays(
+  policy: Policy,
+  employee: Employee,
+  year: number,
+  fiscalMonth = 1,
+) {
+  const cycle = leaveCycle(
+    policy,
+    employee,
+    new Date(Date.UTC(year, 11, 31)),
+    fiscalMonth,
+  );
+  return leaveEntitlement(policy, employee, cycle, cycle.end).earned;
+}
+
+export async function postEarnedEntitlement(
+  tx: Prisma.TransactionClient,
+  companyId: string,
+  employeeId: string,
+  policy: Policy & { id: string },
+  year: number,
+  desired: Prisma.Decimal,
+) {
+  const existing = await tx.leaveLedger.aggregate({
+    where: {
+      companyId,
+      employeeId,
+      policyId: policy.id,
+      year,
+      OR: [
+        { kind: 'ACCRUAL' },
+        {
+          kind: 'ADJUSTMENT',
+          idempotencyKey: { startsWith: 'entitlement-sync:' },
+        },
+      ],
+    },
+    _sum: { days: true },
+    _count: true,
+  });
+  const current = new Prisma.Decimal(existing._sum.days ?? 0);
+  const delta = desired.minus(current);
+  if (delta.isZero()) return null;
+
+  const initial = existing._count === 0;
+  const idempotencyKey = initial
+    ? `accrual:${year}:${employeeId}:${policy.id}`
+    : `entitlement-sync:${year}:${employeeId}:${policy.id}:${existing._count}:${desired.toFixed(2)}`;
+  await tx.leaveLedger.upsert({
+    where: { companyId_idempotencyKey: { companyId, idempotencyKey } },
+    create: {
+      companyId,
+      employeeId,
+      policyId: policy.id,
+      year,
+      days: delta,
+      kind: initial ? 'ACCRUAL' : 'ADJUSTMENT',
+      reason: initial
+        ? `Automatic ${policy.entitlementGrantMethod.toLowerCase()} entitlement for ${year}`
+        : `ENTITLEMENT_SYNC:${year}:${policy.code}`,
+      idempotencyKey,
+    },
+    update: {},
+  });
+  return {
+    policyId: policy.id,
+    days: delta.toFixed(2),
+    kind: initial ? 'ACCRUAL' : 'ADJUSTMENT',
+  };
 }
 
 export async function syncEmployeeLeaveEntitlements(
@@ -262,55 +377,34 @@ export async function syncEmployeeLeaveEntitlements(
   });
   if (!employee) return [];
 
+  const company = await tx.company.findUniqueOrThrow({
+    where: { id: companyId },
+  });
+  const today = dateOnly(localDate(new Date(), company.timezone));
+  const reference =
+    year === today.getUTCFullYear() ? today : new Date(Date.UTC(year, 11, 31));
   const policies = await tx.leavePolicy.findMany({
     where: { companyId },
     orderBy: { code: 'asc' },
   });
   const synced: { policyId: string; days: string; kind: string }[] = [];
   for (const policy of policies) {
-    const desired = accrualDays(policy, employee, year);
-    const existing = await tx.leaveLedger.aggregate({
-      where: {
-        companyId,
-        employeeId,
-        policyId: policy.id,
-        year,
-        OR: [
-          { kind: 'ACCRUAL' },
-          { kind: 'ADJUSTMENT', reason: { startsWith: 'ENTITLEMENT_SYNC:' } },
-        ],
-      },
-      _sum: { days: true },
-    });
-    const current = new Prisma.Decimal(existing._sum.days ?? 0);
-    const delta = desired.minus(current);
-    if (delta.isZero()) continue;
-
-    const initial = current.isZero();
-    const idempotencyKey = initial
-      ? `accrual:${year}:${employeeId}:${policy.id}`
-      : `entitlement-sync:${year}:${employeeId}:${policy.id}:${desired.toFixed(2)}`;
-    await tx.leaveLedger.upsert({
-      where: { companyId_idempotencyKey: { companyId, idempotencyKey } },
-      create: {
-        companyId,
-        employeeId,
-        policyId: policy.id,
-        year,
-        days: delta,
-        kind: initial ? 'ACCRUAL' : 'ADJUSTMENT',
-        reason: initial
-          ? `Automatic ${policy.entitlementGrantMethod.toLowerCase()} entitlement for ${year}`
-          : `ENTITLEMENT_SYNC:${year}:${policy.code}`,
-        idempotencyKey,
-      },
-      update: {},
-    });
-    synced.push({
-      policyId: policy.id,
-      days: delta.toFixed(2),
-      kind: initial ? 'ACCRUAL' : 'ADJUSTMENT',
-    });
+    const cycle = leaveCycle(
+      policy,
+      employee,
+      reference,
+      company.financialYearStartMonth,
+    );
+    const desired = leaveEntitlement(policy, employee, cycle, today).earned;
+    const entry = await postEarnedEntitlement(
+      tx,
+      companyId,
+      employeeId,
+      policy,
+      cycle.start.getUTCFullYear(),
+      desired,
+    );
+    if (entry) synced.push(entry);
   }
   return synced;
 }

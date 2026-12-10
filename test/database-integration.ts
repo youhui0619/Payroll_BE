@@ -560,24 +560,24 @@ async function main() {
     await leave.grant(owner, {
       employeeId: employee.id,
       policyId: accrualPolicy.id,
-      year: 2098,
+      year: 2022,
       days: '10',
       reason: 'Previous-year balance',
       idempotencyKey: randomUUID(),
     });
-    const accrualRun = await leave.accrue(owner, { year: 2099 });
+    const accrualRun = await leave.accrue(owner, { year: 2023 });
     assert.equal(accrualRun.data.createdCount, 2);
     assert.equal(
       await db.leaveLedger.count({
         where: {
           employeeId: employee.id,
           policyId: accrualPolicy.id,
-          year: 2099,
+          year: 2023,
         },
       }),
       2,
     );
-    const accrualRetry = await leave.accrue(owner, { year: 2099 });
+    const accrualRetry = await leave.accrue(owner, { year: 2023 });
     assert.equal(accrualRetry.data.createdCount, 0);
     assert.equal(accrualRetry.data.skippedCount, 2);
     console.log(

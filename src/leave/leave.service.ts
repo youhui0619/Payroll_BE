@@ -45,10 +45,13 @@ import {
   LeaveApplicationQueryDto,
 } from './leave.dto';
 import {
-  accrualDays,
+  leaveEntitlement,
+  postEarnedEntitlement,
+  leaveCycle,
   carryForwardDays,
   syncCompanyLeaveEntitlements,
 } from './leave-accrual';
+import { balanceEmployeeFields, balanceReader } from './leave-balance';
 import { normalizeLeavePolicyCode } from './leave-policy-code';
 import { NumberingService } from '../numbering/numbering.service';
 const pending: RequestStatus[] = ['PENDING'];
@@ -603,7 +606,7 @@ export class LeaveService {
             companyId: m.companyId,
             employeeId: d.employeeId,
             policyId: d.policyId,
-            startDate: new Date(Date.UTC(d.year, 0, 1)),
+            startDate: new Date(Date.UTC(d.year, 11, 31)),
             id: '00000000-0000-0000-0000-000000000000',
             days: new Prisma.Decimal(d.days).negated(),
           });
@@ -628,7 +631,7 @@ export class LeaveService {
 
   async accrue(m: Membership, d: LeaveAccrualDto) {
     const start = new Date(Date.UTC(d.year, 0, 1));
-    const end = new Date(Date.UTC(d.year, 11, 31));
+    const end = new Date(Date.UTC(d.year + 1, 11, 31));
     return this.db.$transaction(
       async (tx) => {
         const [policies, employees] = await Promise.all([
@@ -651,12 +654,7 @@ export class LeaveService {
               ],
             },
             select: {
-              id: true,
-              joinedDate: true,
-              resignationDate: true,
-              employmentType: true,
-              employmentStatus: true,
-              active: true,
+              ...balanceEmployeeFields,
             },
           }),
         ]);
@@ -666,77 +664,87 @@ export class LeaveService {
           kind: string;
           days: string;
         }[] = [];
+        const company = await tx.company.findUniqueOrThrow({
+          where: { id: m.companyId },
+        });
+        const today = dateOnly(localDate(new Date(), company.timezone));
+        const reference = new Date(Date.UTC(d.year, 11, 31));
+        const priorBalance = await balanceReader(
+          tx,
+          m.companyId,
+          employees.map((e) => e.id),
+          policies.map((p) => p.id),
+          new Date(Date.UTC(d.year - 1, 11, 31)),
+          today,
+          company,
+        );
         let skipped = 0;
         for (const employee of employees) {
           for (const policy of policies) {
-            const amount = accrualDays(policy, employee, d.year);
-            const previous = await tx.leaveLedger.aggregate({
+            const cycle = leaveCycle(
+              policy,
+              employee,
+              reference,
+              company.financialYearStartMonth,
+            );
+            if (today < cycle.start) continue;
+            const amount = leaveEntitlement(
+              policy,
+              employee,
+              cycle,
+              today,
+            ).earned;
+            const posting = await postEarnedEntitlement(
+              tx,
+              m.companyId,
+              employee.id,
+              policy,
+              d.year,
+              amount,
+            );
+            if (posting) created.push({ employeeId: employee.id, ...posting });
+            else if (!amount.isZero()) skipped++;
+            const carry = carryForwardDays(
+              policy,
+              new Prisma.Decimal(priorBalance(employee, policy).balance),
+            );
+            if (carry.isZero()) continue;
+            const entry = {
+              kind: 'CARRY_FORWARD',
+              days: carry,
+              idempotencyKey: `carry-forward:${d.year}:${employee.id}:${policy.id}`,
+              reason: `Carry-forward from leave year ${d.year - 1}`,
+            };
+            const existing = await tx.leaveLedger.findUnique({
               where: {
+                companyId_idempotencyKey: {
+                  companyId: m.companyId,
+                  idempotencyKey: entry.idempotencyKey,
+                },
+              },
+            });
+            if (existing) {
+              skipped += 1;
+              continue;
+            }
+            await tx.leaveLedger.create({
+              data: {
                 companyId: m.companyId,
                 employeeId: employee.id,
                 policyId: policy.id,
-                year: d.year - 1,
-              },
-              _sum: { days: true },
-            });
-            const carry = carryForwardDays(
-              policy,
-              new Prisma.Decimal(previous._sum.days ?? 0),
-            );
-            const entries = [
-              ...(carry.isZero()
-                ? []
-                : [
-                    {
-                      kind: 'CARRY_FORWARD',
-                      days: carry,
-                      idempotencyKey: `carry-forward:${d.year}:${employee.id}:${policy.id}`,
-                      reason: `Carry-forward from leave year ${d.year - 1}`,
-                    },
-                  ]),
-              ...(amount.isZero() || policy.entitlementGrantMethod === 'MANUAL'
-                ? []
-                : [
-                    {
-                      kind: 'ACCRUAL',
-                      days: amount,
-                      idempotencyKey: `accrual:${d.year}:${employee.id}:${policy.id}`,
-                      reason: `Automatic ${policy.entitlementGrantMethod.toLowerCase()} entitlement for ${d.year}`,
-                    },
-                  ]),
-            ];
-            for (const entry of entries) {
-              const existing = await tx.leaveLedger.findUnique({
-                where: {
-                  companyId_idempotencyKey: {
-                    companyId: m.companyId,
-                    idempotencyKey: entry.idempotencyKey,
-                  },
-                },
-              });
-              if (existing) {
-                skipped += 1;
-                continue;
-              }
-              await tx.leaveLedger.create({
-                data: {
-                  companyId: m.companyId,
-                  employeeId: employee.id,
-                  policyId: policy.id,
-                  year: d.year,
-                  days: entry.days,
-                  kind: entry.kind,
-                  reason: entry.reason,
-                  idempotencyKey: entry.idempotencyKey,
-                },
-              });
-              created.push({
-                employeeId: employee.id,
-                policyId: policy.id,
+                year: d.year,
+                days: entry.days,
                 kind: entry.kind,
-                days: entry.days.toFixed(2),
-              });
-            }
+                reason: entry.reason,
+                idempotencyKey: entry.idempotencyKey,
+              },
+            });
+            created.push({
+              employeeId: employee.id,
+              policyId: policy.id,
+              kind: entry.kind,
+              days: entry.days.toFixed(2),
+            });
           }
         }
         await audit(tx, m, 'LEAVE_ACCRUAL_RUN', `leave-accrual:${d.year}`, {
@@ -830,33 +838,19 @@ export class LeaveService {
             'TOO_MANY_POLICIES',
             'Balance view supports up to 1000 policies.',
           );
-        const totals = await tx.leaveLedger.groupBy({
-          by: ['policyId'],
-          where: { companyId: m.companyId, employeeId: e.id, year },
-          _sum: { days: true },
-        });
-        const reservations = await tx.leaveRequest.groupBy({
-          by: ['policyId'],
-          where: {
-            companyId: m.companyId,
-            employeeId: e.id,
-            paid: true,
-            status: { in: pending },
-            startDate: { gte: start, lt: next },
-          },
-          _sum: { days: true },
-        });
-        const balances = new Map(
-          totals.map((row) => [
-            row.policyId,
-            new Prisma.Decimal(row._sum.days ?? 0),
-          ]),
-        );
-        const reserved = new Map(
-          reservations.map((row) => [
-            row.policyId,
-            new Prisma.Decimal(row._sum.days ?? 0),
-          ]),
+        const today = dateOnly(localDate(new Date(), company.timezone));
+        const reference =
+          year === today.getUTCFullYear()
+            ? today
+            : new Date(Date.UTC(year, 11, 31));
+        const readBalance = await balanceReader(
+          tx,
+          m.companyId,
+          [e.id],
+          policies.map((p) => p.id),
+          reference,
+          reference < today ? reference : today,
+          company,
         );
         const uniquePolicies = policies.filter((policy, index, all) => {
           const code = normalizeLeavePolicyCode(policy.code);
@@ -868,8 +862,6 @@ export class LeaveService {
         });
         return {
           data: uniquePolicies.map((policy) => {
-            const balance = balances.get(policy.id) ?? new Prisma.Decimal(0),
-              held = reserved.get(policy.id) ?? new Prisma.Decimal(0);
             return {
               policyId: policy.id,
               code: normalizeLeavePolicyCode(policy.code),
@@ -877,9 +869,7 @@ export class LeaveService {
               year,
               paid: policy.paid,
               active: policy.active,
-              balance: balance.toNumber(),
-              reserved: held.toNumber(),
-              available: policy.paid ? balance.minus(held).toNumber() : null,
+              ...readBalance(e, policy),
             };
           }),
           meta: { year, employeeId: e.id },
@@ -891,16 +881,17 @@ export class LeaveService {
   async overview(m: Membership, q: LeaveOverviewQueryDto) {
     const company = await this.db.company.findUniqueOrThrow({
       where: { id: m.companyId },
-      select: { timezone: true },
+      select: { timezone: true, financialYearStartMonth: true },
     });
     const today = localDate(new Date(), company.timezone);
     const currentYear = Number(today.slice(0, 4));
     const currentMonth = Number(today.slice(5, 7));
     const year = q.year ?? currentYear;
-    const month = q.month ?? (q.year === currentYear ? currentMonth : 12);
+    const month = q.month ?? (year === currentYear ? currentMonth : 12);
     const yearStart = new Date(Date.UTC(year, 0, 1));
     const periodEnd = new Date(Date.UTC(year, month, 1));
-    const asAt = new Date(periodEnd.getTime() - 86_400_000);
+    const reference = new Date(periodEnd.getTime() - 86_400_000);
+    const asAt = reference < dateOnly(today) ? reference : dateOnly(today);
     const search = q.search?.trim();
     const employeeWhere: Prisma.EmployeeWhereInput = {
       companyId: m.companyId,
@@ -923,11 +914,9 @@ export class LeaveService {
         skip: (q.page - 1) * q.pageSize,
         take: q.pageSize,
         select: {
-          id: true,
+          ...balanceEmployeeFields,
           employeeNo: true,
           name: true,
-          active: true,
-          leavePolicyCodes: true,
           department: { select: { id: true, name: true } },
         },
       }),
@@ -936,54 +925,26 @@ export class LeaveService {
         where: {
           companyId: m.companyId,
           active: true,
-          effectiveFrom: { lte: asAt },
-          OR: [{ effectiveTo: null }, { effectiveTo: { gte: asAt } }],
+          effectiveFrom: { lt: new Date(Date.UTC(year + 2, 0, 1)) },
+          OR: [
+            { effectiveTo: null },
+            { effectiveTo: { gte: new Date(Date.UTC(year - 1, 0, 1)) } },
+          ],
         },
         orderBy: { code: 'asc' },
-        select: { id: true, code: true, name: true, paid: true, active: true },
       }),
     ]);
     const employeeIds = employees.map((employee) => employee.id);
-    const [entitlements, taken, reserved, statusRows] = await Promise.all([
-      employeeIds.length
-        ? this.db.leaveLedger.groupBy({
-            by: ['employeeId', 'policyId'],
-            where: {
-              companyId: m.companyId,
-              employeeId: { in: employeeIds },
-              year,
-              kind: { in: ['ACCRUAL', 'ADJUSTMENT', 'CARRY_FORWARD'] },
-              createdAt: { lt: periodEnd },
-            },
-            _sum: { days: true },
-          })
-        : [],
-      employeeIds.length
-        ? this.db.leaveRequest.groupBy({
-            by: ['employeeId', 'policyId'],
-            where: {
-              companyId: m.companyId,
-              employeeId: { in: employeeIds },
-              paid: true,
-              status: { in: ['APPROVED', 'PAID'] },
-              startDate: { gte: yearStart, lt: periodEnd },
-            },
-            _sum: { days: true },
-          })
-        : [],
-      employeeIds.length
-        ? this.db.leaveRequest.groupBy({
-            by: ['employeeId', 'policyId'],
-            where: {
-              companyId: m.companyId,
-              employeeId: { in: employeeIds },
-              paid: true,
-              status: { in: pending },
-              startDate: { gte: yearStart, lt: periodEnd },
-            },
-            _sum: { days: true },
-          })
-        : [],
+    const [readBalance, statusRows] = await Promise.all([
+      balanceReader(
+        this.db,
+        m.companyId,
+        employeeIds,
+        policies.map((p) => p.id),
+        year === currentYear && month === currentMonth ? asAt : reference,
+        asAt,
+        company,
+      ),
       this.db.leaveRequest.groupBy({
         by: ['status'],
         where: {
@@ -994,33 +955,6 @@ export class LeaveService {
         _count: { _all: true },
       }),
     ]);
-    const entitlementMap = new Map<string, Prisma.Decimal>(
-      entitlements.map(
-        (row) =>
-          [
-            `${row.employeeId}:${row.policyId}`,
-            new Prisma.Decimal(row._sum.days ?? 0),
-          ] as [string, Prisma.Decimal],
-      ),
-    );
-    const takenMap = new Map<string, Prisma.Decimal>(
-      taken.map(
-        (row) =>
-          [
-            `${row.employeeId}:${row.policyId}`,
-            new Prisma.Decimal(row._sum.days ?? 0),
-          ] as [string, Prisma.Decimal],
-      ),
-    );
-    const reservedMap = new Map<string, Prisma.Decimal>(
-      reserved.map(
-        (row) =>
-          [
-            `${row.employeeId}:${row.policyId}`,
-            new Prisma.Decimal(row._sum.days ?? 0),
-          ] as [string, Prisma.Decimal],
-      ),
-    );
     const statusCounts = makeStatusCounts(
       LEAVE_STATUS_VALUES,
       LEAVE_STATUS_VALUES.map(
@@ -1052,17 +986,6 @@ export class LeaveService {
           const assigned =
             selectedCodes === null ||
             selectedCodes.has(policy.code.toUpperCase());
-          const key = `${employee.id}:${policy.id}`;
-          const entitled = assigned
-            ? (entitlementMap.get(key) ?? new Prisma.Decimal(0))
-            : new Prisma.Decimal(0);
-          const used = assigned
-            ? (takenMap.get(key) ?? new Prisma.Decimal(0))
-            : new Prisma.Decimal(0);
-          const held = assigned
-            ? (reservedMap.get(key) ?? new Prisma.Decimal(0))
-            : new Prisma.Decimal(0);
-          const balance = entitled.minus(used);
           return [
             normalizeLeavePolicyCode(policy.code),
             {
@@ -1073,11 +996,17 @@ export class LeaveService {
               paid: policy.paid,
               active: policy.active,
               assigned,
-              entitled: entitled.toNumber(),
-              taken: used.toNumber(),
-              reserved: held.toNumber(),
-              balance: balance.toNumber(),
-              available: policy.paid ? balance.minus(held).toNumber() : null,
+              ...(assigned
+                ? readBalance(employee, policy)
+                : {
+                    entitled: 0,
+                    taken: 0,
+                    balance: 0,
+                    reserved: 0,
+                    futureEntitlement:
+                      policy.entitlementGrantMethod === 'MANUAL' ? null : 0,
+                    available: policy.paid ? 0 : null,
+                  }),
             },
           ] as const;
         }),
@@ -1130,6 +1059,7 @@ export class LeaveService {
       fail('INVALID_DATES', 'Use ordered dates within one calendar year.');
     if (
       start < employee.joinedDate ||
+      (employee.resignationDate && end > employee.resignationDate) ||
       start < policy.effectiveFrom ||
       (policy.effectiveTo && end > policy.effectiveTo)
     )
@@ -1140,6 +1070,14 @@ export class LeaveService {
     const company = await tx.company.findUniqueOrThrow({
       where: { id: m.companyId },
     });
+    const cycle = leaveCycle(
+      policy,
+      employee,
+      start,
+      company.financialYearStartMonth,
+    );
+    if (end > cycle.end)
+      fail('INVALID_DATES', 'Split leave across the policy year boundary.');
     const today = dateOnly(localDate(new Date(), company.timezone));
     if (start.getTime() < today.getTime() + policy.noticeDays * 86400000)
       fail('LEAVE_NOTICE_REQUIRED', 'Minimum advance notice has not been met.');
@@ -1469,34 +1407,31 @@ export class LeaveService {
       days: Prisma.Decimal;
     },
   ) {
-    const year = row.startDate.getUTCFullYear();
-    const sum = await tx.leaveLedger.aggregate({
-      where: {
-        companyId: row.companyId,
-        employeeId: row.employeeId,
-        policyId: row.policyId,
-        year,
-      },
-      _sum: { days: true },
-    });
-    const reserved = await tx.leaveRequest.aggregate({
-      where: {
-        companyId: row.companyId,
-        employeeId: row.employeeId,
-        policyId: row.policyId,
-        status: { in: pending },
-        id: { not: row.id },
-        startDate: {
-          gte: new Date(Date.UTC(year, 0, 1)),
-          lt: new Date(Date.UTC(year + 1, 0, 1)),
-        },
-      },
-      _sum: { days: true },
-    });
+    const companyId = row.companyId;
+    const [company, employee, policy] = await Promise.all([
+      tx.company.findUniqueOrThrow({ where: { id: companyId } }),
+      tx.employee.findUniqueOrThrow({
+        where: { companyId_id: { companyId, id: row.employeeId } },
+        select: balanceEmployeeFields,
+      }),
+      tx.leavePolicy.findUniqueOrThrow({
+        where: { companyId_id: { companyId, id: row.policyId } },
+      }),
+    ]);
+    const today = dateOnly(localDate(new Date(), company.timezone));
+    const readBalance = await balanceReader(
+      tx,
+      companyId,
+      [employee.id],
+      [policy.id],
+      row.startDate,
+      today,
+      company,
+      row.id,
+    );
+    const funds = readBalance(employee, policy);
     if (
-      new Prisma.Decimal(sum._sum.days ?? 0)
-        .minus(reserved._sum.days ?? 0)
-        .lessThan(row.days)
+      new Prisma.Decimal(funds.balance).minus(funds.reserved).lessThan(row.days)
     )
       fail(
         'LEAVE_BALANCE_INSUFFICIENT',

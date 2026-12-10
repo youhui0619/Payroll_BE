@@ -18,6 +18,13 @@ function database() {
         id: 'employee',
         joinedDate: new Date('2026-01-01'),
       }),
+      findUniqueOrThrow: jest
+        .fn()
+        .mockResolvedValue({
+          id: 'employee',
+          active: true,
+          joinedDate: new Date('2020-01-01'),
+        }),
       findMany: jest.fn(),
       findUnique: jest.fn(),
       count: jest.fn(),
@@ -36,7 +43,7 @@ function database() {
     leaveRequest: {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
-      findMany: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
       aggregate: jest.fn(),
       count: jest.fn(),
       groupBy: jest.fn(),
@@ -45,11 +52,21 @@ function database() {
     overtimeRequest: { findMany: jest.fn() },
     publicHoliday: { findMany: jest.fn() },
     leaveLedger: {
+      findMany: jest.fn().mockResolvedValue([]),
       aggregate: jest.fn(),
       create: jest.fn(),
       groupBy: jest.fn(),
     },
-    leavePolicy: { findMany: jest.fn() },
+    leavePolicy: {
+      findMany: jest.fn(),
+      findUniqueOrThrow: jest
+        .fn()
+        .mockResolvedValue({
+          id: 'policy',
+          paid: true,
+          entitlementGrantMethod: 'MANUAL',
+        }),
+    },
     payrollRun: { count: jest.fn().mockResolvedValue(0) },
     leaveEvent: { create: jest.fn() },
     claim: { findUnique: jest.fn(), update: jest.fn() },
@@ -216,6 +233,7 @@ describe('leave balances and decisions', () => {
         id: 'employee',
         employeeNo: 'EMP-001',
         name: 'Alex Employee',
+        joinedDate: new Date('2020-01-01'),
         active: true,
         leavePolicyCodes: ['AL'],
         department: { id: 'department', name: 'Operations' },
@@ -238,33 +256,24 @@ describe('leave balances and decisions', () => {
         active: true,
       },
     ]);
-    db.leaveLedger.groupBy.mockResolvedValue([
+    const entry = {
+      employeeId: 'employee',
+      policyId: 'policy',
+      year: 2026,
+      createdAt: new Date('2026-01-01'),
+    };
+    db.leaveLedger.findMany.mockResolvedValue([
+      { ...entry, kind: 'ADJUSTMENT', days: new Prisma.Decimal(14) },
+      { ...entry, kind: 'USAGE', days: new Prisma.Decimal(-2) },
+    ]);
+    db.leaveRequest.findMany.mockResolvedValue([
       {
-        employeeId: 'employee',
-        policyId: 'policy',
-        _sum: { days: new Prisma.Decimal(14) },
+        ...entry,
+        startDate: new Date('2026-11-01'),
+        days: new Prisma.Decimal(1),
       },
     ]);
-    db.leaveRequest.groupBy.mockImplementation(async (args: any) => {
-      const statuses = args.where.status?.in as string[] | undefined;
-      if (statuses?.includes('APPROVED'))
-        return [
-          {
-            employeeId: 'employee',
-            policyId: 'policy',
-            _sum: { days: new Prisma.Decimal(2) },
-          },
-        ];
-      if (statuses?.includes('PENDING'))
-        return [
-          {
-            employeeId: 'employee',
-            policyId: 'policy',
-            _sum: { days: new Prisma.Decimal(1) },
-          },
-        ];
-      return [];
-    });
+    db.leaveRequest.groupBy.mockResolvedValue([]);
 
     const result = await new LeaveService(db).overview(
       { ...member, roles: ['HR'] },
@@ -454,6 +463,7 @@ describe('leave balances and decisions', () => {
     db.employee.findFirst.mockResolvedValue({
       id: 'employee',
       active: true,
+      joinedDate: new Date('2020-01-01'),
       leavePolicyCodes: ['AL', 'ML'],
     });
     db.leavePolicy.findMany.mockResolvedValue([
@@ -533,14 +543,85 @@ describe('leave balances and decisions', () => {
       }),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
+  it('blocks a request against future monthly entitlement even with an old full-year accrual', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-09-22T03:00:00Z'));
+    try {
+      const db = database();
+      const employee = {
+        id: 'employee',
+        active: true,
+        joinedDate: new Date('2026-09-20'),
+      };
+      const policy = {
+        id: 'policy',
+        code: 'STUDY',
+        paid: true,
+        active: true,
+        entitlementGrantMethod: 'MONTHLY_ACCRUAL',
+        defaultEntitlement: new Prisma.Decimal(8),
+      };
+      db.employee.findUniqueOrThrow.mockResolvedValue(employee);
+      db.leavePolicy.findUniqueOrThrow.mockResolvedValue(policy);
+      db.employee.findMany.mockResolvedValue([employee]);
+      db.employee.count.mockResolvedValue(1);
+      db.leavePolicy.findMany.mockResolvedValue([policy]);
+      db.leaveRequest.groupBy.mockResolvedValue([]);
+      const service = new LeaveService(db);
+      const overview = await service.overview(member, {
+        page: 1,
+        pageSize: 10,
+        year: 2026,
+        month: 9,
+      });
+      expect(overview.data[0].balances.STUDY).toMatchObject({
+        entitled: 0.67,
+        balance: 0.67,
+        available: 0.67,
+        futureEntitlement: 2,
+      });
+      expect(db.leaveLedger.findMany.mock.calls[0][0].where.OR).toEqual([
+        { kind: { in: ['CARRY_FORWARD', 'USAGE', 'REVERSAL'] } },
+        {
+          kind: 'ADJUSTMENT',
+          NOT: { idempotencyKey: { startsWith: 'entitlement-sync:' } },
+        },
+      ]);
+      const request = {
+        ...leave,
+        startDate: new Date('2026-12-20'),
+        days: new Prisma.Decimal(1),
+      };
+      await expect(service.available(db, request)).rejects.toMatchObject({
+        response: { code: 'LEAVE_BALANCE_INSUFFICIENT' },
+      });
+      jest.setSystemTime(new Date('2026-10-01T03:00:00Z'));
+      await expect(service.available(db, request)).resolves.toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('reserves pending applications when checking balance', async () => {
     const db = database();
-    db.leaveLedger.aggregate.mockResolvedValue({
-      _sum: { days: new Prisma.Decimal(5) },
-    });
-    db.leaveRequest.aggregate.mockResolvedValue({
-      _sum: { days: new Prisma.Decimal(4) },
-    });
+    db.leaveLedger.findMany.mockResolvedValue([
+      {
+        employeeId: 'employee',
+        policyId: 'policy',
+        createdAt: new Date('2020-01-01'),
+        year: 2099,
+        kind: 'ADJUSTMENT',
+        days: new Prisma.Decimal(5),
+      },
+    ]);
+    db.leaveRequest.findMany.mockResolvedValue([
+      {
+        employeeId: 'employee',
+        policyId: 'policy',
+        startDate: leave.startDate,
+        createdAt: new Date('2020-01-01'),
+        days: new Prisma.Decimal(4),
+      },
+    ]);
     await expect(
       new LeaveService(db).available(db, leave as never),
     ).rejects.toMatchObject({
@@ -550,10 +631,16 @@ describe('leave balances and decisions', () => {
   it('posts approved usage in the same transaction', async () => {
     const db = database();
     db.leaveRequest.findUnique.mockResolvedValue(leave);
-    db.leaveLedger.aggregate.mockResolvedValue({
-      _sum: { days: new Prisma.Decimal(5) },
-    });
-    db.leaveRequest.aggregate.mockResolvedValue({ _sum: { days: null } });
+    db.leaveLedger.findMany.mockResolvedValue([
+      {
+        employeeId: 'employee',
+        policyId: 'policy',
+        createdAt: new Date('2020-01-01'),
+        year: 2099,
+        kind: 'ADJUSTMENT',
+        days: new Prisma.Decimal(5),
+      },
+    ]);
     db.leaveRequest.update.mockResolvedValue({ ...leave, status: 'APPROVED' });
     await new LeaveService(db).decide(
       { ...member, userId: 'hr', employeeId: null, roles: ['HR'] },

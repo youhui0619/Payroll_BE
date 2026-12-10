@@ -10,6 +10,14 @@ const manager = {
 function database() {
   const db: any = {
     employee: { findUnique: jest.fn(), update: jest.fn() },
+    company: {
+      findUniqueOrThrow: jest
+        .fn()
+        .mockResolvedValue({
+          timezone: 'Asia/Kuala_Lumpur',
+          financialYearStartMonth: 1,
+        }),
+    },
     leavePolicy: { findMany: jest.fn().mockResolvedValue([]) },
     leaveLedger: { aggregate: jest.fn(), upsert: jest.fn() },
     payrollRun: { count: jest.fn() },
