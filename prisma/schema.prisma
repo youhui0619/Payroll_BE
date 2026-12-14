@@ -948,6 +948,7 @@ model PayrollRun {
   claims                     Claim[]
   overtimeRequests           OvertimeRequest[]
   commissionRecords          CommissionPayrollRecord[]
+  employeeCommissions        EmployeeCommission[]
   id                         String                      @id @default(uuid()) @db.Uuid
   companyId                  String                      @db.Uuid
   year                       Int
@@ -1210,16 +1211,19 @@ model EmployeeCommission {
   approvedAt        DateTime? @db.Timestamptz(3)
   approvalComment   String?
   paidAt            DateTime? @db.Timestamptz(3)
+  payrollRunId      String?   @db.Uuid
   createdBy         String?   @db.Uuid
   createdAt         DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt         DateTime  @updatedAt @db.Timestamptz(3)
   company           Company   @relation(fields: [companyId], references: [id], onDelete: Restrict)
   employee          Employee  @relation(fields: [companyId, employeeId], references: [companyId, id], onDelete: Restrict)
+  payrollRun        PayrollRun? @relation(fields: [companyId, payrollRunId], references: [companyId, id], onDelete: Restrict)
 
   @@unique([companyId, id])
   @@unique([companyId, code])
   @@index([companyId, employeeId, status])
   @@index([companyId, effectiveFrom, effectiveTo])
+  @@index([companyId, payrollRunId])
   @@map("employee_commissions")
 }
 

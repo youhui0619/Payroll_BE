@@ -88,7 +88,10 @@ export class PayClaimDto {
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   paymentDate: string;
 
-  @ApiProperty()
+  @ApiProperty({
+    description:
+      'Bank transfer reference, or a cash receipt/voucher number for CASH claims.',
+  })
   @IsString()
   @Length(1, 100)
   paymentReference: string;

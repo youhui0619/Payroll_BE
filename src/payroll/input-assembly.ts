@@ -141,6 +141,8 @@ export function assemblePayrollInputs(input: {
     overtimeHourlyRate: Prisma.Decimal | null;
   };
   overtimeSettings?: OvertimeSettings | null;
+  /** Salary rows covering the earliest overtime date; defaults to salary.salaries. */
+  overtimeSalaries?: Parameters<typeof calculateOvertimeAmount>[0]['salaries'];
   payrollSettings?: PayrollInclusionSettings | null;
 }) {
   const month = new Date(
@@ -333,7 +335,7 @@ export function assemblePayrollInputs(input: {
     const nextMonth = new Date(Date.UTC(input.salary.year, input.salary.month, 1));
     const inPeriod =
       record.paymentMode === 'ONE_TIME'
-        ? record.effectiveFrom >= month && record.effectiveFrom < nextMonth
+        ? record.effectiveFrom < nextMonth
         : record.effectiveFrom < nextMonth &&
           (!record.effectiveTo || record.effectiveTo >= month);
     if (!inPeriod)
@@ -389,7 +391,7 @@ export function assemblePayrollInputs(input: {
     )
       fail(
         'INVALID_PAYROLL_OVERTIME',
-        'Only approved overtime allocated to this employee can be included.',
+        'Only approved overtime for this employee can be included.',
       );
     if (
       (input.overtimeSettings && !input.overtimeSettings.includeOvertime) ||
@@ -402,9 +404,11 @@ export function assemblePayrollInputs(input: {
       );
     if (!input.employeeOvertime?.includeOvertime)
       fail('OVERTIME_DISABLED', 'Overtime is disabled for this employee.', 409);
+    // Price overtime in its own month, so carried-over overtime pays the same
+    // as it would have in the month it was worked.
     const amount = calculateOvertimeAmount({
-      year: input.salary.year,
-      month: input.salary.month,
+      year: request.overtimeDate.getUTCFullYear(),
+      month: request.overtimeDate.getUTCMonth() + 1,
       overtimeDate: request.overtimeDate,
       netMinutes: request.netMinutes,
       multiplier: request.hourlyRateMultiplier,
@@ -414,7 +418,7 @@ export function assemblePayrollInputs(input: {
         input.overtimeSettings?.standardWorkingHoursPerDay ?? null,
       salaryProrationMethod:
         input.overtimeSettings?.salaryProrationMethod ?? 'FIXED_26_DAYS',
-      salaries: input.salary.salaries,
+      salaries: input.overtimeSalaries ?? input.salary.salaries,
     });
     const definition = resolve(request.earningCode);
     if (

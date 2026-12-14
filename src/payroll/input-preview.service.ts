@@ -12,6 +12,9 @@ import { allocateEpfForPcb } from './epf-allocation';
 import { resolveTaxYtd } from './tax-ytd';
 import { settingsForRun } from './run-settings';
 
+/** Earning component used for a PAYROLL claim that has no component code. */
+export const DEFAULT_CLAIM_COMPONENT_CODE = 'CLAIM';
+
 @Injectable()
 export class InputPreviewService {
   constructor(private db: Database) {}
@@ -82,22 +85,49 @@ export class InputPreviewService {
     });
     if (leave.length > 366)
       fail('PAYROLL_INPUT_LIMIT', 'Too many overlapping leave inputs.');
-    const claims = await tx.claim.findMany({
-      where: { companyId: m.companyId, employeeId, payrollRunId: runId },
-      orderBy: { id: 'asc' },
-      take: 401,
-    });
+    const overtimeSettings = await settingsForRun(tx, run, m.companyId);
+    const includeClaims = overtimeSettings?.includeClaimsAndAllowance ?? true;
+    const includeCommissions =
+      overtimeSettings?.includeCommissionAndIncentives ?? true;
+    const includeOvertime =
+      (overtimeSettings?.includeOvertime ?? true) && employee.includeOvertime;
+    // Approved PAYROLL claims dated on or before the month end join the month's
+    // payroll automatically, unless another run has already taken them.
+    const claims = includeClaims
+      ? (
+          await tx.claim.findMany({
+            where: {
+              companyId: m.companyId,
+              employeeId,
+              status: 'APPROVED',
+              paymentMethod: 'PAYROLL',
+              date: { lt: next },
+              OR: [{ payrollRunId: null }, { payrollRunId: runId }],
+            },
+            orderBy: { id: 'asc' },
+            take: 401,
+          })
+        ).map((claim) => ({
+          ...claim,
+          payrollRunId: runId,
+          payrollComponentCode:
+            claim.payrollComponentCode ?? DEFAULT_CLAIM_COMPONENT_CODE,
+        }))
+      : [];
     if (claims.length > 400)
-      fail('PAYROLL_INPUT_LIMIT', 'Too many allocated claims.');
-    const commissions = await tx.employeeCommission.findMany({
+      fail('PAYROLL_INPUT_LIMIT', 'Too many payroll claims for this period.');
+    const commissions = !includeCommissions ? [] : await tx.employeeCommission.findMany({
       where: {
         companyId: m.companyId,
         employeeId,
         status: 'APPROVED',
         OR: [
+          // One-time commissions carry over: an earlier month's commission
+          // that no run has taken yet joins this run.
           {
             paymentMode: 'ONE_TIME',
-            effectiveFrom: { gte: start, lt: next },
+            effectiveFrom: { lt: next },
+            OR: [{ payrollRunId: null }, { payrollRunId: runId }],
           },
           {
             paymentMode: 'RECURRING',
@@ -111,20 +141,45 @@ export class InputPreviewService {
     });
     if (commissions.length > 100)
       fail('PAYROLL_INPUT_LIMIT', 'Too many commission records for this payroll period.');
-    const overtime = await tx.overtimeRequest.findMany({
-      where: {
-        companyId: m.companyId,
-        employeeId,
-        payrollRunId: runId,
-        status: 'APPROVED',
-        overtimeDate: { gte: start, lt: next },
-      },
-      orderBy: { id: 'asc' },
-      take: 101,
-    });
+    // Approved overtime worked up to this month joins the run automatically,
+    // carrying over from earlier months, unless another run has taken it.
+    const overtime = !includeOvertime
+      ? []
+      : await tx.overtimeRequest.findMany({
+          where: {
+            companyId: m.companyId,
+            employeeId,
+            status: 'APPROVED',
+            overtimeDate: { gte: employee.joinedDate, lt: next },
+            OR: [{ payrollRunId: null }, { payrollRunId: runId }],
+          },
+          orderBy: { id: 'asc' },
+          take: 101,
+        });
     if (overtime.length > 100)
-      fail('PAYROLL_INPUT_LIMIT', 'Too many allocated overtime requests.');
-    const overtimeSettings = await settingsForRun(tx, run, m.companyId);
+      fail('PAYROLL_INPUT_LIMIT', 'Too many overtime requests for this period.');
+    // Carried-over overtime is priced with the salary in force on its own date.
+    const earliestOvertime = overtime.reduce<Date | null>(
+      (earliest, request) =>
+        !earliest || request.overtimeDate < earliest
+          ? request.overtimeDate
+          : earliest,
+      null,
+    );
+    const overtimeSalaries =
+      earliestOvertime && earliestOvertime < start
+        ? await tx.salaryHistory.findMany({
+            where: {
+              companyId: m.companyId,
+              employeeId,
+              effectiveFrom: { lt: next },
+              OR: [
+                { effectiveTo: null },
+                { effectiveTo: { gt: earliestOvertime } },
+              ],
+            },
+          })
+        : employee.salaries;
     const payrollPolicy: PayrollInclusionSettings = {
       includeBasicSalary: overtimeSettings?.includeBasicSalary ?? true,
       includeOvertime: overtimeSettings?.includeOvertime ?? true,
@@ -158,6 +213,11 @@ export class InputPreviewService {
         overtimeHourlyRate: employee.overtimeHourlyRate,
       },
       overtimeSettings,
+      overtimeSalaries: overtimeSalaries.map((s) => ({
+        amount: s.amount.toFixed(2),
+        effectiveFrom: s.effectiveFrom.toISOString().slice(0, 10),
+        effectiveTo: s.effectiveTo?.toISOString().slice(0, 10),
+      })),
       payrollSettings: payrollPolicy,
       salary: {
         year: run.year,
@@ -295,7 +355,7 @@ export class InputPreviewService {
         complete: false,
         limitations: [
           'Contribution preview excludes PCB. Final net pay is not calculated; profile eligibility still requires reviewed declarations.',
-          'Unallocated claims, commissions and overtime, plus recurring allowances, are not included.',
+          'Approved PAYROLL claims, one-time commissions and overtime up to this month that no other run has taken are included automatically; recurring allowances are not.',
         ],
       },
     };

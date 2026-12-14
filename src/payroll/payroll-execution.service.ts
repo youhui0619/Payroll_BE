@@ -15,6 +15,7 @@ import { createNotificationInTransaction } from '../notifications/notifications.
 import { renderPayslipPdf } from './payslip-pdf';
 import { csv } from '../reports/reports.utils';
 import { NumberingService } from '../numbering/numbering.service';
+import { DEFAULT_CLAIM_COMPONENT_CODE } from './input-preview.service';
 
 const jsonValue = (value: unknown) =>
   JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
@@ -183,6 +184,83 @@ export class PayrollExecutionService {
     };
   }
 
+  /**
+   * Ties the claims, overtime and one-time commissions a calculation included
+   * to this run, so no other run picks them up and paying this run marks them
+   * PAID. Recurring commissions are not tied: they recur every month.
+   */
+  private async linkSources(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    runId: string,
+    snapshots: { snapshot: Prisma.InputJsonValue }[],
+  ) {
+    const ids = (
+      key: 'claimSources' | 'overtimeSources' | 'commissionSources',
+    ) => [
+      ...new Set(
+        snapshots.flatMap((row) => {
+          const sources = (row.snapshot as any)?.input?.[key];
+          return Array.isArray(sources)
+            ? sources.map((source: any) => source.id).filter(Boolean)
+            : [];
+        }),
+      ),
+    ] as string[];
+    const claimIds = ids('claimSources');
+    const overtimeIds = ids('overtimeSources');
+    const commissionIds = ids('commissionSources');
+    if (commissionIds.length)
+      await tx.employeeCommission.updateMany({
+        where: {
+          companyId,
+          id: { in: commissionIds },
+          status: 'APPROVED',
+          paymentMode: 'ONE_TIME',
+        },
+        data: { payrollRunId: runId },
+      });
+    if (claimIds.length) {
+      await tx.claim.updateMany({
+        where: {
+          companyId,
+          id: { in: claimIds },
+          payrollComponentCode: null,
+        },
+        data: { payrollComponentCode: DEFAULT_CLAIM_COMPONENT_CODE },
+      });
+      await tx.claim.updateMany({
+        where: { companyId, id: { in: claimIds }, status: 'APPROVED' },
+        data: { payrollRunId: runId },
+      });
+    }
+    if (overtimeIds.length)
+      await tx.overtimeRequest.updateMany({
+        where: { companyId, id: { in: overtimeIds }, status: 'APPROVED' },
+        data: { payrollRunId: runId },
+      });
+  }
+
+  /** Frees a reopened run's unpaid sources for the next calculation. */
+  private async unlinkSources(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    runId: string,
+  ) {
+    await tx.claim.updateMany({
+      where: { companyId, payrollRunId: runId, status: 'APPROVED' },
+      data: { payrollRunId: null },
+    });
+    await tx.overtimeRequest.updateMany({
+      where: { companyId, payrollRunId: runId, status: 'APPROVED' },
+      data: { payrollRunId: null },
+    });
+    await tx.employeeCommission.updateMany({
+      where: { companyId, payrollRunId: runId, status: 'APPROVED' },
+      data: { payrollRunId: null },
+    });
+  }
+
   async calculate(m: Membership, runId: string, d: CalculatePayrollDto) {
     return this.db.$transaction(
       async (tx) => {
@@ -304,6 +382,7 @@ export class PayrollExecutionService {
             snapshot: row.snapshot,
           })),
         });
+        await this.linkSources(tx, m.companyId, runId, snapshots);
         const updated = await tx.payrollRun.update({
           where: { companyId_id: { companyId: m.companyId, id: runId } },
           data: { status: 'CALCULATED' },
@@ -364,6 +443,7 @@ export class PayrollExecutionService {
         await tx.payrollEmployee.deleteMany({
           where: { companyId: m.companyId, runId },
         });
+        await this.unlinkSources(tx, m.companyId, runId);
         const updated = await tx.payrollRun.update({
           where: { companyId_id: { companyId: m.companyId, id: runId } },
           data: {
@@ -553,8 +633,9 @@ export class PayrollExecutionService {
             paymentReference: d.paymentReference.trim(),
           },
         });
-        const commissionPeriodStart = new Date(Date.UTC(run.year, run.month - 1, 1));
-        const commissionPeriodEnd = new Date(Date.UTC(run.year, run.month, 1));
+        // Settle the one-time commissions this run's snapshots paid out,
+        // including ones carried over from earlier months. Recurring
+        // commissions stay APPROVED for later months.
         if (commissionIds.length)
           await tx.employeeCommission.updateMany({
             where: {
@@ -562,12 +643,8 @@ export class PayrollExecutionService {
               id: { in: commissionIds },
               status: 'APPROVED',
               paymentMode: 'ONE_TIME',
-              effectiveFrom: {
-                gte: commissionPeriodStart,
-                lt: commissionPeriodEnd,
-              },
             },
-            data: { status: 'PAID', paidAt },
+            data: { status: 'PAID', paidAt, payrollRunId: runId },
           });
         await tx.overtimeRequest.updateMany({
           where: {

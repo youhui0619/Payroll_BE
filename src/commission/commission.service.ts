@@ -415,6 +415,12 @@ export class CommissionService {
         if (!row) throw new NotFoundException();
         if (!['PENDING', 'APPROVED'].includes(row.status))
           fail('INVALID_STATE', 'Only pending or approved commissions can be cancelled.', 409);
+        if (row.payrollRunId)
+          fail(
+            'COMMISSION_IN_PAYROLL',
+            'This commission is in a calculated payroll run. Reopen that run before cancelling it.',
+            409,
+          );
         const data = await tx.employeeCommission.update({
           where: { companyId_id: { companyId: m.companyId, id } },
           data: { status: 'CANCELLED' },

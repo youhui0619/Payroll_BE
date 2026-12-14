@@ -139,6 +139,56 @@ describe('payroll input assembly', () => {
       id: 'overtime',
     });
   });
+  it('includes a one-time commission carried over from an earlier month', () => {
+    const result = assemblePayrollInputs({
+      ...base,
+      commissions: [
+        { ...commission, effectiveFrom: new Date('2025-12-15') },
+      ],
+    });
+    expect(result.commissionSources).toEqual([
+      expect.objectContaining({ id: 'commission', amount: '200.00' }),
+    ]);
+  });
+  it('prices carried-over overtime with the salary and month it was worked in', () => {
+    const result = assemblePayrollInputs({
+      ...base,
+      overtime: [
+        {
+          id: 'december-overtime',
+          companyId: 'company',
+          employeeId: 'employee',
+          status: 'APPROVED',
+          overtimeDate: new Date('2025-12-20'),
+          netMinutes: 120,
+          hourlyRateMultiplier: new Prisma.Decimal('1.5'),
+          earningCode: 'OT',
+        },
+      ],
+      overtimeSalaries: [
+        { amount: '2480', effectiveFrom: '2025-06-01', effectiveTo: '2026-01-01' },
+        { amount: '3100', effectiveFrom: '2026-01-01' },
+      ],
+      employeeOvertime: {
+        includeOvertime: true,
+        overtimeCalculationBasis: 'MONTHLY_SALARY_CONVERTED',
+        overtimeHourlyRate: null,
+      },
+      overtimeSettings: {
+        includeOvertime: true,
+        standardWorkingHoursPerDay: new Prisma.Decimal('8'),
+        salaryProrationMethod: 'CALENDAR_DAYS',
+      },
+    });
+    // December salary 2480 / 31 days / 8 hours = 10.00 per hour; 2h x 1.5.
+    expect(result.overtimeSources).toEqual([
+      expect.objectContaining({
+        id: 'december-overtime',
+        date: '2025-12-20',
+        amount: '30.00',
+      }),
+    ]);
+  });
   it('converts monthly salary to an hourly overtime rate with currency rounding', () => {
     expect(
       calculateOvertimeAmount({
@@ -158,7 +208,7 @@ describe('payroll input assembly', () => {
   it.each([
     { companyId: 'foreign' },
     { employeeId: 'foreign' },
-    { effectiveFrom: new Date('2025-12-01') },
+    { effectiveFrom: new Date('2026-02-01') },
     { status: 'PAID' },
     { status: 'PENDING' },
   ])('rejects ineligible commission %j', (change) => {

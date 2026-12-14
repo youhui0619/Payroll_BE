@@ -112,7 +112,13 @@ export class ClaimsController {
   ) {
     return this.service.cancel(r.membership, id);
   }
-  @Post(':id/pay') @Roles('OWNER', 'HR', 'FINANCE') pay(
+  @Post(':id/pay')
+  @Roles('OWNER', 'HR', 'FINANCE')
+  @ApiOperation({
+    summary:
+      'Mark an approved BANK_TRANSFER or CASH claim as paid. PAYROLL claims are paid with their payroll run.',
+  })
+  pay(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: PayClaimDto,

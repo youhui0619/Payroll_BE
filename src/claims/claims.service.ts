@@ -695,10 +695,14 @@ export class ClaimsService {
           where: { companyId_id: { companyId: m.companyId, id } },
         });
         if (!row) throw new NotFoundException();
-        if (row.status !== 'APPROVED' || row.paymentMethod !== 'BANK_TRANSFER')
+        // PAYROLL claims are settled by paying their payroll run.
+        if (
+          row.status !== 'APPROVED' ||
+          !['BANK_TRANSFER', 'CASH'].includes(row.paymentMethod)
+        )
           fail(
             'INVALID_STATE',
-            'Only approved bank-transfer claims can be marked paid.',
+            'Only approved bank-transfer or cash claims can be marked paid.',
             409,
           );
         if (dateOnly(d.paymentDate) < row.date)

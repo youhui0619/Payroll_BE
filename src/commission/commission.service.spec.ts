@@ -108,6 +108,20 @@ describe('CommissionService', () => {
     expect(result.data.status).toBe('CANCELLED');
   });
 
+  it('refuses to cancel a commission that a payroll run has included', async () => {
+    const db = database();
+    db.employeeCommission.findUnique.mockResolvedValue({
+      id: 'record',
+      status: 'APPROVED',
+      payrollRunId: 'run',
+    });
+
+    await expect(
+      new CommissionService(db, {} as any).cancelRecord(membership, 'record'),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(db.employeeCommission.update).not.toHaveBeenCalled();
+  });
+
   it('returns the approver details after a decision', async () => {
     const db = database();
     db.employeeCommission.findUnique.mockResolvedValue({

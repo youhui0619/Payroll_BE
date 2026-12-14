@@ -345,13 +345,13 @@ Leave creation stores `daySnapshot` on the request: schema version, schedule ID/
 
 Creating or deciding leave, and cancelling pending/approved leave, is rejected when its date range intersects a calculated/finalized payroll month. A later correction workflow is still pending. These changes supply validated unpaid dates to salary preflight; persisted payroll-run calculation and statutory integration are not yet complete.
 
-Draft payroll input preview: `GET /payroll/runs/:id/employees/:employeeId/input-preview` (OWNER/FINANCE) resolves one employee's salary history, approved frozen unpaid dates, active manual inputs and explicitly allocated approved claims, commissions and overtime in a consistent read transaction. It returns component lines, effective definition references, gross/payable earnings, wage bases, salary traces, source details and the resolved payroll inclusion switches. Disabled allocated sources fail explicitly instead of being silently omitted; unallocated recurring allowances are not collected. This endpoint does not persist a calculation or change run status.
+Draft payroll input preview: `GET /payroll/runs/:id/employees/:employeeId/input-preview` (OWNER/FINANCE) resolves one employee's salary history, approved frozen unpaid dates, active manual inputs and the month's approved PAYROLL claims, commissions and overtime (see [Automatic payroll inclusion](#automatic-payroll-inclusion)) in a consistent read transaction. It returns component lines, effective definition references, gross/payable earnings, wage bases, salary traces, source details and the resolved payroll inclusion switches. Sources whose inclusion switch is off are left out and stay APPROVED; recurring allowances are not collected. This endpoint does not persist a calculation or change run status.
 
 Configure `BASIC` as an active earning affecting gross and net. When unpaid deductions exist, configure `UNPAID_LEAVE` as a deduction affecting gross/net and the same statutory bases as BASIC. Those two codes are generated automatically and cannot be entered manually; use separate adjustment definitions for corrections. Voided manual inputs are excluded, and missing/archived effective definitions fail validation. The effective definition and source references are preserved in each line for future payroll snapshots.
 
 Approved claim payroll allocation: OWNER/FINANCE may call `POST /payroll/runs/:runId/claims/:claimId/allocate` with `componentCode` and `reason`. Only approved PAYROLL claims can be allocated, to one draft run at a time. Claim/employee dates must be eligible by period end. Select an active earning definition affecting net pay; review gross/statutory flags according to the expense classification. Repeating the same allocation returns it without another event. A different run conflicts. `POST .../release` requires a reason and releases only a draft allocation. Allocation/release events retain run, component and reason; approved claim amounts remain unchanged.
 
-Allocated claims are now included automatically in employee input previews, with CLAIM source references and claim descriptions/dates. Reimbursements can affect net only when their definition uses those flags. Unallocated claims are omitted. Allocation is not payment: claims remain APPROVED until a future payroll payment command settles them. Run finalization/payment is still pending. Claim allocation fields and a tenant composite run FK are included in the single init.
+Approved PAYROLL claims are included automatically in employee input previews, with CLAIM source references and claim descriptions/dates. Reimbursements can affect net only when their definition uses those flags. Claims stay APPROVED until the run is paid. Claim allocation fields and a tenant composite run FK are included in the single init.
 
 The employee input preview now includes `contributionPreview`: effective profile ID/revision, per-enabled-scheme issues, and calculated EPF/SOCSO/EIS/LINDUNG/HRD contributions. Each calculation retains category, ruleset/version, source URL/checksum, effective dates, parameters, wage basis and arithmetic trace. Employer cost includes the employer-paid remittance rounding difference; employee withholding is unchanged. Exactly one active category ruleset must cover each enabled scheme for the entire month; disabled schemes are not required. LINDUNG participation must agree with the selected contribution/exemption rule. Overall `complete` stays false: final PCB/net-pay validation and profile eligibility still rely on reviewed declarations.
 
@@ -433,7 +433,28 @@ The result contains `input` (resolved source records), `pcb` (amount, tax/relief
 
 FE payroll overview/detail mapping: `totals.gross` → grossPay, `totals.net` → netPay, and `pcb.amount` → pcb. Resolve EPF/SOCSO/EIS/LINDUNG rows from `totals.statutory` by scheme, using employeeDeduction/employerCost/remittance; keep LINDUNG separate. Do not map `totals.deductions` into the mock's non-statutory deduction column because it includes statutory deductions. Earnings categories must come from reviewed component lines, not guessed from mock amounts. Traces and tax review are backend extensions to the current FE Payslip model.
 
-The response deliberately remains `previewOnly: true, complete: false`. It calculates the currently resolved inputs using the saved inclusion and proration switches; it does not automatically collect unallocated overtime/commissions/recurring allowances or change run status. Persisted calculation and lifecycle commands are documented below.
+The response deliberately remains `previewOnly: true, complete: false`. It calculates the currently resolved inputs using the saved inclusion and proration switches; it collects the month's approved claims, commissions and overtime automatically, but not recurring allowances, and does not change run status. Persisted calculation and lifecycle commands are documented below.
+
+### Automatic payroll inclusion
+
+Approved items join the payroll run for their month automatically. Nobody needs to allocate them first. Items that missed their own month carry over to the next run that is calculated.
+
+| Source | Included in a run for month M when | Earning component |
+|---|---|---|
+| Claim | `APPROVED`, `paymentMethod = PAYROLL`, claim date on or before the end of M | the claim's `payrollComponentCode`, else `CLAIM` |
+| Overtime | `APPROVED`, overtime date on or before the end of M (not before joining), overtime enabled for the company and employee | the request's `earningCode` (`OT`, `OT-REST`, `OT-PH`) |
+| One-time commission | `APPROVED`, effective date on or before the end of M | `COMMISSION` |
+| Recurring commission | `APPROVED`, effective period covers M | `COMMISSION` |
+
+- **One run per item:** `POST .../calculate` sets `payrollRunId` on the claims, overtime and one-time commissions it included. Other runs skip items that have a `payrollRunId`. So if January is calculated but not paid when February is calculated, February does not take January's items.
+- **Reopen:** `POST .../reopen` clears `payrollRunId` on the run's unpaid items, and the next calculation picks them up again.
+- **Pay:** `POST .../pay` sets the run's claims, overtime and one-time commissions to `PAID`. Recurring commissions are never tied to a run and stay `APPROVED` for later months.
+- **Carried-over overtime** is priced as if it had been paid on time: it uses the salary in force on the overtime date and that month's day count.
+- **Cancelling:** a commission with a `payrollRunId` cannot be cancelled (`COMMISSION_IN_PAYROLL`). Reopen the run first.
+- **Inclusion switches:** when a source is switched off in payroll settings, its items are left out and stay `APPROVED`.
+- **Earning components:** each company must create active earning components named `CLAIM`, `COMMISSION` and the overtime codes. Calculation fails with `COMPONENT_UNAVAILABLE` until they exist.
+- **Outside payroll:** bank-transfer and cash claims are never included. Mark them paid with `POST /api/v1/claims/:id/pay`, giving `paymentDate` and `paymentReference` (a transfer reference, or a receipt/voucher number for cash).
+- **Database update:** migration `20261215100000_add_commission_payroll_run` adds `payrollRunId` to `employee_commissions`. Apply it with `npx prisma migrate deploy`, then run `npm run db:generate`.
 
 ### Running number formats
 
@@ -466,7 +487,7 @@ The payroll lifecycle is now explicit:
 - `POST /api/v1/payroll/runs/:id/calculate` resolves every eligible employee and persists `payroll_employees` snapshots.
 - `POST /api/v1/payroll/runs/:id/approve` moves CALCULATED to APPROVED after payroll calculation is complete.
 - `POST /api/v1/payroll/runs/:id/publish` assigns stable payslip numbers and publishes the run.
-- `POST /api/v1/payroll/runs/:id/pay` records a payment reference, moves the run to PAID and settles PAYROLL claims, allocated commissions and approved overtime.
+- `POST /api/v1/payroll/runs/:id/pay` records a payment reference, moves the run to PAID and marks `PAID` the PAYROLL claims, one-time commissions and overtime that the run included.
 - `POST /api/v1/payroll/runs/:id/reopen` returns a CALCULATED or APPROVED run to DRAFT, deletes its derived employee snapshots and records a required audit reason. PUBLISHED and PAID runs remain immutable.
 - `GET /api/v1/payroll/runs/:id/register` returns the calculated payroll overview grid for OWNER/HR/FINANCE, with employee search and department UUID filters. It is available from CALCULATED through PAID; draft runs continue to use the roster endpoint because no amounts exist yet.
 - `GET /api/v1/payroll/runs/:id/register.csv` exports the same FE overview columns for up to 5,000 filtered employees and records an audit event.
@@ -518,6 +539,6 @@ Publication snapshots the configured payslip visibility and masking settings. Ba
 
 OWNER/FINANCE can allocate or release an approved overtime request using `POST /api/v1/payroll/runs/:runId/overtime/:requestId/allocate` or `/release`, with `{ "reason": "Reviewed overtime" }`. Only draft runs, approved requests, active employees and overtime dates in the run month are accepted. Allocation is single-run and idempotent; release is blocked after the run is calculated. `GET /api/v1/payroll/overtime/:requestId/allocation-history` returns retained allocation/release events.
 
-Allocated overtime is included in `GET .../input-preview` and the calculation preview as an `OVERTIME` source line. The saved earning code and multiplier on the request are used; BASIC and UNPAID_LEAVE are reserved. The amount is rounded to cents after `netMinutes / 60 × hourlyRate × multiplier`. Employee overtime uses the FE-compatible `HOURLY_RATE`, `DAILY_RATE_CONVERTED`, or `MONTHLY_SALARY_CONVERTED` basis. Converted rates use the employee salary effective on the overtime date, the payroll proration method (calendar days, fixed 26 days, or weekdays for WORKING_DAYS), and `standardWorkingHoursPerDay`. Missing employee or company overtime enablement, salary, hours, or earning definitions returns a setup error rather than zero.
+Approved overtime for the run month is included automatically in `GET .../input-preview` and the calculation preview as an `OVERTIME` source line. The saved earning code and multiplier on the request are used; BASIC and UNPAID_LEAVE are reserved. The amount is rounded to cents after `netMinutes / 60 × hourlyRate × multiplier`. Employee overtime uses the FE-compatible `HOURLY_RATE`, `DAILY_RATE_CONVERTED`, or `MONTHLY_SALARY_CONVERTED` basis. Converted rates use the employee salary effective on the overtime date, the payroll proration method (calendar days, fixed 26 days, or weekdays for WORKING_DAYS), and `standardWorkingHoursPerDay`. Missing employee or company overtime enablement, salary, hours, or earning definitions returns a setup error rather than zero.
 
 FE comparison: `Payroll_FE/src/app/models/overtime/overtime.model.ts` expects numeric multipliers, ISO dates, `Pending`/`Approved`/`Rejected`/`Paid` display statuses, supporting-document names and employee/department labels. The overtime request API now serializes those display types; internal workflow statuses remain explicit in query filters. `overtime_allocation_events` is a new lowercase incremental table. Payroll payment settlement still changes approved allocated records to `PAID` and remains pending.
