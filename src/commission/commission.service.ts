@@ -1,7 +1,20 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { Membership, Prisma } from '@prisma/client';
 import { Database } from '../database.module';
-import { audit, dateOnly, dateString, DecisionDto, decisionComment, fail, privileged } from '../common/domain';
+import {
+  audit,
+  dateOnly,
+  dateString,
+  DecisionDto,
+  decisionComment,
+  fail,
+  forbidSelfPayChange,
+  privileged,
+} from '../common/domain';
 import { paginated } from '../common/page.dto';
 import { NumberingService } from '../numbering/numbering.service';
 import {
@@ -208,6 +221,7 @@ export class CommissionService {
     return this.db.$transaction(
       async (tx) => {
         const employee = await this.resolveEmployee(tx, m, d.employeeId);
+        forbidSelfPayChange(m, employee.id);
         const values = this.normalize(d);
         const code = await this.generateCode(
           tx,
@@ -242,12 +256,14 @@ export class CommissionService {
         if (!current) throw new NotFoundException();
         if (current.status !== 'PENDING')
           fail('INVALID_STATE', 'Only pending commissions can be edited.', 409);
+        forbidSelfPayChange(m, current.employeeId);
 
         const employee = await this.resolveEmployee(
           tx,
           m,
           d.employeeId ?? current.employeeId,
         );
+        forbidSelfPayChange(m, employee.id);
         const values = this.normalize(d, current);
         const employeeChanged = employee.id !== current.employeeId;
         const dateChanged =
@@ -388,6 +404,8 @@ export class CommissionService {
         if (!row) throw new NotFoundException();
         if (row.status !== 'PENDING')
           fail('INVALID_STATE', 'Commission record is not awaiting approval.', 409);
+        if (row.employeeId === m.employeeId)
+          throw new ForbiddenException('You cannot approve your own commission.');
         const status = d.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
         const data = await tx.employeeCommission.update({
           where: { companyId_id: { companyId: m.companyId, id } },

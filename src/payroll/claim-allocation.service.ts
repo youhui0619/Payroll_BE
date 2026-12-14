@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Membership } from '@prisma/client';
 import { Database } from '../database.module';
+import { isPayrollEligible } from './payroll-eligibility';
 import { audit, fail } from '../common/domain';
 import { ClaimAllocationReasonDto } from './claim-allocation.dto';
 
@@ -51,8 +52,7 @@ export class ClaimAllocationService {
           next = new Date(Date.UTC(run.year, run.month, 1));
         if (componentCode) {
           if (
-            !claim.employee.active ||
-            claim.employee.joinedDate >= next ||
+            !isPayrollEligible(claim.employee, run.year, run.month) ||
             claim.date >= next
           )
             fail(

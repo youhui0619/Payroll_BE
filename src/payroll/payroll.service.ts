@@ -10,6 +10,11 @@ import {
   PayrollSettings,
 } from '@prisma/client';
 import { Database } from '../database.module';
+import {
+  employedUntil,
+  lastEmploymentDate,
+  payrollEmployeeWhere,
+} from './payroll-eligibility';
 import { audit, dateOnly, fail } from '../common/domain';
 import { PageDto, paginated } from '../common/page.dto';
 import {
@@ -431,11 +436,7 @@ export class PayrollService {
         if (run.status !== 'DRAFT')
           add('INVALID_STATE', 'Only a draft can be calculated.');
         const employees = await tx.employee.findMany({
-          where: {
-            companyId: m.companyId,
-            active: true,
-            joinedDate: { lt: next },
-          },
+          where: payrollEmployeeWhere(m.companyId, run.year, run.month),
           include: {
             payrollProfileVersions: {
               where: { effectiveFrom: { lte: start } },
@@ -461,7 +462,7 @@ export class PayrollService {
         if (!employees.length)
           add(
             'NO_ELIGIBLE_EMPLOYEES',
-            'No active employees joined before the end of this period.',
+            'No employees are employed during this period.',
           );
         const rules = await tx.statutoryRuleset.findMany({
           where: {
@@ -486,7 +487,7 @@ export class PayrollService {
               unpaidDays: resolveUnpaidDays(
                 unpaidLeave.filter((r) => r.employeeId === employee.id),
                 start,
-                next,
+                employedUntil(employee, next),
               ),
               year: run.year,
               month: run.month,
@@ -494,6 +495,7 @@ export class PayrollService {
                 'CALENDAR_DAYS') as
                 'CALENDAR_DAYS' | 'FIXED_26_DAYS' | 'WORKING_DAYS',
               joinedDate: employee.joinedDate.toISOString().slice(0, 10),
+              lastEmploymentDate: lastEmploymentDate(employee),
               salaries: employee.salaries.map((s) => ({
                 id: s.id,
                 amount: s.amount.toFixed(2),

@@ -1,6 +1,11 @@
 import { HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import { Membership, Prisma } from '@prisma/client';
 import { Database } from '../database.module';
+import {
+  employedUntil,
+  isPayrollEligible,
+  lastEmploymentDate,
+} from './payroll-eligibility';
 import { fail } from '../common/domain';
 import {
   assemblePayrollInputs,
@@ -55,10 +60,10 @@ export class InputPreviewService {
       },
     });
     if (!employee) throw new NotFoundException();
-    if (!employee.active)
+    if (!isPayrollEligible(employee, run.year, run.month))
       fail(
         'EMPLOYEE_NOT_ELIGIBLE',
-        'Inactive employees require employment-history resolution before payroll.',
+        'Employee is not employed during this payroll period.',
       );
     const definitions = await tx.payrollComponentDefinition.findMany({
       where: { companyId: m.companyId, effectiveFrom: { lte: start } },
@@ -225,13 +230,18 @@ export class InputPreviewService {
         prorationMethod: payrollPolicy.salaryProrationMethod as
           'CALENDAR_DAYS' | 'FIXED_26_DAYS' | 'WORKING_DAYS',
         joinedDate: employee.joinedDate.toISOString().slice(0, 10),
+        lastEmploymentDate: lastEmploymentDate(employee),
         salaries: employee.salaries.map((s) => ({
           id: s.id,
           amount: s.amount.toFixed(2),
           effectiveFrom: s.effectiveFrom.toISOString().slice(0, 10),
           effectiveTo: s.effectiveTo?.toISOString().slice(0, 10),
         })),
-        unpaidDays: resolveUnpaidDays(leave, start, next),
+        unpaidDays: resolveUnpaidDays(
+          leave,
+          start,
+          employedUntil(employee, next),
+        ),
       },
     });
     const profiles = await tx.employeePayrollProfileVersion.findMany({

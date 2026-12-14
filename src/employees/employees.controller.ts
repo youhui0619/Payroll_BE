@@ -15,6 +15,10 @@ import { Response } from 'express';
 import { Roles, TenantRequest } from '../auth/auth.decorators';
 import { PageDto } from '../common/page.dto';
 import {
+  forbidSelfEmployeeChange,
+  forbidSelfPayChange,
+} from '../common/domain';
+import {
   EmployeeAccountsService,
   CreateEmployeeAccountDto,
 } from './employee-accounts.service';
@@ -112,6 +116,7 @@ export class EmployeesController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateEmployeeDto,
   ) {
+    forbidSelfEmployeeChange(req.membership, id, dto);
     return this.service.update(req.membership.companyId, id, dto);
   }
   @Post(':id/activate') activate(
@@ -161,6 +166,7 @@ export class EmployeesController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SalaryDto,
   ) {
+    forbidSelfPayChange(req.membership, id);
     return this.service.addSalary(req.membership.companyId, id, dto);
   }
 }

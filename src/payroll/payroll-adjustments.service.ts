@@ -1,7 +1,8 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Membership, Prisma } from '@prisma/client';
 import { Database } from '../database.module';
-import { audit, fail } from '../common/domain';
+import { isPayrollEligible } from './payroll-eligibility';
+import { audit, fail, forbidSelfPayChange } from '../common/domain';
 import { PageDto, paginated } from '../common/page.dto';
 import {
   PayrollAdjustmentDto,
@@ -22,6 +23,7 @@ export class PayrollAdjustmentsService {
   }
 
   async create(m: Membership, targetRunId: string, d: PayrollAdjustmentDto) {
+    forbidSelfPayChange(m, d.employeeId);
     if (['BASIC', 'UNPAID_LEAVE'].includes(d.componentCode))
       fail(
         'RESERVED_PAYROLL_COMPONENT',
@@ -107,8 +109,8 @@ export class PayrollAdjustmentsService {
           where: { companyId_id: { companyId: m.companyId, id: d.employeeId } },
         });
         if (!employee) throw new NotFoundException();
-        const { next, start } = payrollPeriod(target.year, target.month);
-        if (!employee.active || employee.joinedDate >= next)
+        const { start } = payrollPeriod(target.year, target.month);
+        if (!isPayrollEligible(employee, target.year, target.month))
           fail(
             'EMPLOYEE_NOT_ELIGIBLE',
             'Employee is not eligible for the target payroll period.',
@@ -242,6 +244,7 @@ export class PayrollAdjustmentsService {
           include: { input: true },
         });
         if (!adjustment) throw new NotFoundException();
+        forbidSelfPayChange(m, adjustment.employeeId);
         if (adjustment.input.voidedAt) {
           if (adjustment.input.voidReason !== reason)
             fail(

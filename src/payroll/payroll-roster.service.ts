@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Membership, Prisma } from '@prisma/client';
 import { Database } from '../database.module';
+import { payrollEmployeeWhere } from './payroll-eligibility';
 import { fail } from '../common/domain';
 import { paginated } from '../common/page.dto';
 import { PayrollRosterQueryDto } from './payroll-roster.dto';
@@ -24,9 +25,7 @@ export class PayrollRosterService {
           );
         const search = q.search?.trim();
         const where: Prisma.EmployeeWhereInput = {
-          companyId: m.companyId,
-          active: true,
-          joinedDate: { lt: new Date(Date.UTC(run.year, run.month, 1)) },
+          ...payrollEmployeeWhere(m.companyId, run.year, run.month),
           ...(q.departmentIds?.length
             ? { departmentId: { in: q.departmentIds } }
             : {}),

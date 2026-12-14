@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Membership } from '@prisma/client';
 import { Database } from '../database.module';
+import { isPayrollEligible } from './payroll-eligibility';
 import { audit, fail } from '../common/domain';
 import { PageDto, paginated } from '../common/page.dto';
 import { OvertimeAllocationDto } from './overtime-allocation.dto';
@@ -64,8 +65,7 @@ export class OvertimeAllocationService {
           if (
             request.overtimeDate < start ||
             request.overtimeDate >= next ||
-            !request.employee.active ||
-            request.employee.joinedDate >= next
+            !isPayrollEligible(request.employee, run.year, run.month)
           )
             fail(
               'OVERTIME_PERIOD_INELIGIBLE',
