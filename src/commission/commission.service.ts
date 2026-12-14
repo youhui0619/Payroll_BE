@@ -12,6 +12,11 @@ import {
   UpdateCommissionRecordDto,
 } from './commission.dto';
 
+export const DEFAULT_COMMISSION_NUMBER_FORMAT =
+  'COM-{YYYY}-{MM}-{EMPLOYEE_ID}-{NUMBERING}';
+
+type UserSummary = { id: string; name: string | null; email: string };
+
 const decimalNumber = (value: Prisma.Decimal | null | undefined) =>
   value === null || value === undefined ? null : value.toNumber();
 
@@ -34,9 +39,50 @@ export class CommissionService {
     },
   };
 
-  private serializeRecord(row: any) {
+  /** Loads the users referenced by approvedBy / createdBy in one query. */
+  private async userMap(
+    db: Prisma.TransactionClient | Database,
+    rows: { approvedBy?: string | null; createdBy?: string | null }[],
+  ) {
+    const ids = [
+      ...new Set(
+        rows
+          .flatMap((row) => [row.approvedBy, row.createdBy])
+          .filter((id): id is string => !!id),
+      ),
+    ];
+    if (!ids.length) return new Map<string, UserSummary>();
+    const users = await db.user.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, fullName: true, email: true },
+    });
+    return new Map<string, UserSummary>(
+      users.map((user) => [
+        user.id,
+        { id: user.id, name: user.fullName, email: user.email },
+      ]),
+    );
+  }
+
+  private async serializeRecords(
+    db: Prisma.TransactionClient | Database,
+    rows: any[],
+  ) {
+    const users = await this.userMap(db, rows);
+    return rows.map((row) => this.serializeRecord(row, users));
+  }
+
+  private async serializeOne(db: Prisma.TransactionClient | Database, row: any) {
+    return (await this.serializeRecords(db, [row]))[0];
+  }
+
+  private serializeRecord(row: any, users = new Map<string, UserSummary>()) {
+    const approver = row.approvedBy ? (users.get(row.approvedBy) ?? null) : null;
+    const creator = row.createdBy ? (users.get(row.createdBy) ?? null) : null;
     return {
       ...row,
+      approver,
+      creator,
       employeeName: row.employee?.name ?? null,
       employeeNo: row.employee?.employeeNo ?? null,
       amount: decimalNumber(row.amount),
@@ -91,12 +137,17 @@ export class CommissionService {
       where: { companyId: m.companyId },
       select: { commissionAndIncentivesNumberFormat: true },
     });
-    if (!setting?.commissionAndIncentivesNumberFormat) return null;
+    // No settings row yet: use the default format. A saved row with a null
+    // format means numbering was switched off for commissions.
+    const format = setting
+      ? setting.commissionAndIncentivesNumberFormat
+      : DEFAULT_COMMISSION_NUMBER_FORMAT;
+    if (!format) return null;
     return this.numbering.generate({
       tx,
       companyId: m.companyId,
       counterType: 'COMMISSION_INCENTIVES',
-      format: setting.commissionAndIncentivesNumberFormat,
+      format,
       tokens: {
         YYYY: effectiveFrom.getUTCFullYear(),
         MM: String(effectiveFrom.getUTCMonth() + 1).padStart(2, '0'),
@@ -176,7 +227,7 @@ export class CommissionService {
           include: this.recordInclude,
         });
         await audit(tx, m, 'COMMISSION_CREATED', data.id);
-        return { data: this.serializeRecord(data) };
+        return { data: await this.serializeOne(tx, data) };
       },
       { isolationLevel: 'Serializable' },
     );
@@ -220,7 +271,7 @@ export class CommissionService {
           include: this.recordInclude,
         });
         await audit(tx, m, 'COMMISSION_UPDATED', id);
-        return { data: this.serializeRecord(data) };
+        return { data: await this.serializeOne(tx, data) };
       },
       { isolationLevel: 'Serializable' },
     );
@@ -251,7 +302,7 @@ export class CommissionService {
       include: this.recordInclude,
     });
     if (!row) throw new NotFoundException();
-    return { data: this.serializeRecord(row) };
+    return { data: await this.serializeOne(this.db, row) };
   }
 
   async listRecords(
@@ -314,7 +365,7 @@ export class CommissionService {
       ),
     );
     return paginated(
-      rows.map((row) => this.serializeRecord(row)),
+      await this.serializeRecords(this.db, rows),
       total,
       q,
       {
@@ -349,7 +400,7 @@ export class CommissionService {
           include: this.recordInclude,
         });
         await audit(tx, m, `COMMISSION_${d.decision}`, id);
-        return { data: this.serializeRecord(data) };
+        return { data: await this.serializeOne(tx, data) };
       },
       { isolationLevel: 'Serializable' },
     );
@@ -370,7 +421,7 @@ export class CommissionService {
           include: this.recordInclude,
         });
         await audit(tx, m, 'COMMISSION_CANCELLED', id);
-        return { data: this.serializeRecord(data) };
+        return { data: await this.serializeOne(tx, data) };
       },
       { isolationLevel: 'Serializable' },
     );

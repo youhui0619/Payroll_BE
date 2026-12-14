@@ -641,11 +641,18 @@ export class OvertimeService {
           throw new ForbiddenException(
             'You cannot approve an overtime request that you created.',
           );
-        if (
-          row.status !== 'PENDING' ||
-          !['MANAGER', 'HR'].includes(row.approvalStage ?? '')
-        )
-          fail('INVALID_STATE', 'Overtime is not awaiting a decision.', 409);
+        if (row.status !== 'PENDING')
+          fail(
+            'INVALID_STATE',
+            `Overtime is already ${row.status}; only PENDING overtime can be approved or rejected.`,
+            409,
+          );
+        if (!['MANAGER', 'HR'].includes(row.approvalStage ?? ''))
+          fail(
+            'INVALID_STATE',
+            'Overtime is pending but has no approval stage; it cannot be decided.',
+            409,
+          );
         if (row.employeeId === m.employeeId)
           throw new ForbiddenException('You cannot approve your own overtime.');
         const allowed =

@@ -14,6 +14,7 @@ function database() {
   const db: any = {
     payrollSettings: { findUnique: jest.fn() },
     employee: { findFirst: jest.fn() },
+    user: { findMany: jest.fn().mockResolvedValue([]) },
     employeeCommission: {
       findUnique: jest.fn(),
       findMany: jest.fn(),
@@ -105,5 +106,40 @@ describe('CommissionService', () => {
       data: { status: 'CANCELLED' },
     }));
     expect(result.data.status).toBe('CANCELLED');
+  });
+
+  it('returns the approver details after a decision', async () => {
+    const db = database();
+    db.employeeCommission.findUnique.mockResolvedValue({
+      id: 'record',
+      status: 'PENDING',
+    });
+    db.employeeCommission.update.mockImplementation(({ data }: any) => ({
+      id: 'record',
+      amount: new Prisma.Decimal('100'),
+      effectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
+      createdBy: 'creator',
+      ...data,
+      employee: { id: 'employee', employeeNo: 'EMP-001', name: 'Alex' },
+    }));
+    db.user.findMany.mockResolvedValue([
+      { id: 'user', fullName: 'Fiona Finance', email: 'fiona@example.com' },
+      { id: 'creator', fullName: null, email: 'hr@example.com' },
+    ]);
+
+    const result = await new CommissionService(db, {} as any).decideRecord(
+      membership,
+      'record',
+      { decision: 'APPROVE' } as any,
+    );
+
+    expect(result.data).toEqual(
+      expect.objectContaining({
+        status: 'APPROVED',
+        approvedBy: 'user',
+        approver: { id: 'user', name: 'Fiona Finance', email: 'fiona@example.com' },
+        creator: { id: 'creator', name: null, email: 'hr@example.com' },
+      }),
+    );
   });
 });

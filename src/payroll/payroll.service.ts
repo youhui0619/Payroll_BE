@@ -1,5 +1,9 @@
 import { HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import {
+  hasNumberingToken,
+  validateNumberFormat,
+} from '../numbering/numbering.service';
+import {
   Membership,
   Prisma,
   StatutoryScheme,
@@ -126,14 +130,26 @@ export class PayrollService {
   }
 
   async saveSettings(m: Membership, d: PayrollSettingsDto) {
+    const numberFormats = {
+      payslipNumberFormat: d.payslipNumberFormat,
+      leaveNumberFormat: d.leaveNumberFormat,
+      basicSalaryNumberFormat: d.basicSalaryNumberFormat,
+      overtimeNumberFormat: d.overtimeNumberFormat,
+      claimsAndAllowanceNumberFormat: d.claimsAndAllowanceNumberFormat,
+      bonusNumberFormat: d.bonusNumberFormat,
+      commissionAndIncentivesNumberFormat:
+        d.commissionAndIncentivesNumberFormat,
+    };
+    for (const [field, format] of Object.entries(numberFormats))
+      if (format) validateNumberFormat(format, field);
     if (
       d.leaveNumberFormat &&
       (!d.leaveNumberFormat.includes('{LEAVE_CODE}') ||
-        !d.leaveNumberFormat.includes('{NUMBERING}'))
+        !hasNumberingToken(d.leaveNumberFormat))
     )
       fail(
         'INVALID_LEAVE_NUMBER_FORMAT',
-        'Leave number format must include {LEAVE_CODE} and {NUMBERING}.',
+        'Leave number format must include {LEAVE_CODE} and {NUMBERING} (or {NUMBERING:n}).',
         400,
       );
     const payrollCutoffDay = d.payrollCutoffDay ?? d.cutoffDay;

@@ -435,6 +435,20 @@ FE payroll overview/detail mapping: `totals.gross` → grossPay, `totals.net` �
 
 The response deliberately remains `previewOnly: true, complete: false`. It calculates the currently resolved inputs using the saved inclusion and proration switches; it does not automatically collect unallocated overtime/commissions/recurring allowances or change run status. Persisted calculation and lifecycle commands are documented below.
 
+### Running number formats
+
+The `*NumberFormat` fields in `PATCH /api/v1/payroll/settings` are templates. `{NUMBERING}` is the company counter, padded to 4 digits. Use `{NUMBERING:n}` (n = 1–12) for a different width. The width is a minimum and a longer counter is never cut. Text outside the braces is kept as written, so `{LEAVE_CODE}-{YYYY}-000{NUMBERING}` gives `AL-2026-0000012`. Use `{NUMBERING:7}` instead. A width is only allowed on `{NUMBERING}`.
+
+| Setting | Default | Example output |
+| --- | --- | --- |
+| `leaveNumberFormat` (must include `{LEAVE_CODE}` and `{NUMBERING}`) | `{LEAVE_CODE}-{YYYY}-{NUMBERING}` | `AL-2026-0012` |
+| `leaveNumberFormat` with width | `{LEAVE_CODE}-{YYYY}-{NUMBERING:6}` | `AL-2026-000012` |
+| `payslipNumberFormat` | `PAY-{YYYY}-{MM}-{EMPLOYEE_ID}` | `PAY-2026-01-EMP001` |
+| `commissionAndIncentivesNumberFormat` | `COM-{YYYY}-{MM}-{EMPLOYEE_ID}-{NUMBERING}` | `COM-2026-01-EMP001-0003` |
+| `overtimeNumberFormat` | `OT-{YYYY}-{MM}-{EMPLOYEE_ID}-{NUMBERING}` | `OT-2026-01-EMP001-0001` |
+
+Available tokens: `{YYYY}`, `{MM}`, `{EMPLOYEE_ID}`/`{EMPLOYEE_NO}`. Leave also has `{LEAVE_CODE}`, `{DEPARTMENT_CODE}` and `{POSITION_CODE}`. Counters do not reset when `{YYYY}` changes. Leave counts separately per leave policy, and other types count per company. If a company has no payroll settings row, leave and commission use the defaults above. A saved commission format of `null` turns commission codes off.
+
 ### Commission allocation to payroll
 
 Commission records use `PENDING`, `READY_FOR_PAYROLL`, `REJECTED`, `CANCELLED` and `PAID`. OWNER/HR/FINANCE can cancel a pending record with `POST /api/v1/commission/records/:id/cancel`. A pending record can also be approved or rejected with `POST /api/v1/commission/records/:id/decision`. Rejection requires a comment. OWNER/FINANCE can allocate or release a ready commission using `POST /api/v1/payroll/runs/:runId/commissions/:recordId/allocate` or `/release`, with `{ "reason": "Reviewed payout" }`. The saved record supplies its amount and `payrollEarningCode`; the request cannot override either. Configure that code as an active gross/net earning with reviewed statutory/PCB treatment for the salary month. BASIC and UNPAID_LEAVE are reserved. An employee can have at most 100 allocated commission records per run; the shared component count limit also applies.
