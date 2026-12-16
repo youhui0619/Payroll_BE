@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { Membership, Prisma, Role } from '@prisma/client';
+import { Membership, Prisma, LegacyRole as Role } from '@prisma/client';
 import { Database } from '../database.module';
 import { paginated } from '../common/page.dto';
 import {

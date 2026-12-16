@@ -13,7 +13,7 @@ import {
   MinLength,
 } from 'class-validator';
 import { Transform } from 'class-transformer';
-import { Role } from '@prisma/client';
+import { LegacyRole as Role } from '@prisma/client';
 import { PageDto } from '../common/page.dto';
 import { emptyStringAsUndefined } from '../common/transformers';
 

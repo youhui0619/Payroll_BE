@@ -8,7 +8,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { Database } from '../database.module';
-import { Membership, Role } from '@prisma/client';
+import { Membership, LegacyRole as Role } from '@prisma/client';
 import { TenantRequest } from './auth.decorators';
 
 @Injectable()

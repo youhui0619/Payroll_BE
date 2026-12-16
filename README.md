@@ -176,6 +176,28 @@ Attendance self-service includes `POST /api/v1/attendance/adjustments` and `GET 
 
 OWNER/HR can run leave accruals with `POST /api/v1/leave/accruals/run` and `{ "year": 2026 }`. The run uses the policy’s grant method, default/service-tier entitlement and eligibility settings, credits annual grants in full on the first eligible date, calculates earned monthly or service-anniversary grants, and carries prior-year balances according to `NONE`, `LIMITED`, `UNLIMITED` or `HR_REVIEW`. Carry-forward caps use `maximumCarryForward`; HR-review carry is intentionally not auto-posted. Each ledger entry has a deterministic key, so rerunning a year does not duplicate balances. The command is audited; scheduling and expiry jobs remain future work.
 
+## Roles and permissions (in progress)
+
+Access is moving from the fixed OWNER/HR/FINANCE/EMPLOYEE roles to company-defined roles built from permissions. The design and use cases are in `docs/rbac-plan.md`. So far this adds the data model and the access rules; API checks still use the old roles until the guard and service changes land.
+
+- **Permissions** are fixed in code: `src/auth/permissions.ts`.
+- **Roles** (`roles`, `role_permissions`) are per company and editable. Each permission in a role has a scope: `OWN`, `DIRECT_REPORTS`, `HEADED_DEPARTMENTS`, `ASSIGNED` or `COMPANY`.
+- **Assignments** (`membership_roles`) give a member a role. For `ASSIGNED` scope, the assignment can be limited to selected work locations (branches) and/or departments (sub-departments included); none selected means all.
+- **Extra permissions** (`membership_permissions`) add grants to one member on top of their roles.
+- **Owner** is `company_memberships.isOwner`. Owners hold every permission.
+
+Apply the `20261216100000_add_dynamic_roles` migration to an existing database (PostgreSQL 13+), with the backend stopped:
+
+```powershell
+npx prisma migrate deploy
+```
+
+```powershell
+npm run db:generate
+```
+
+The migration only adds tables and columns. It gives every company the starter roles `hr`, `employee` and `line_manager` (ordinary roles the company may edit or delete), sets `isOwner` for OWNER members, gives HR and FINANCE members `hr`, gives every member linked to an employee `employee`, and gives members who manage active employees `line_manager`. The old `company_memberships.roles` column stays until a later cleanup migration. `npm run db:seed` creates the starter roles for a newly seeded company.
+
 ## Later schema changes
 
 Keep `prisma/schema.prisma` and new migration files in sync. Preserve the existing init and all later migrations, including their check constraints and partial indexes. Do not consolidate migration history or rewrite applied SQL. The user ended the single-init workflow on 2026-11-23.

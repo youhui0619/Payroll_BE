@@ -9,6 +9,7 @@ import { leaveCycle, leaveEntitlement } from '../src/leave/leave-accrual';
 import { balanceEmployeeFields } from '../src/leave/leave-balance';
 import { localDate } from '../src/common/domain';
 import { provisionStatutoryRules } from '../src/payroll/statutory-rules.provision';
+import { provisionStarterRoles } from '../src/auth/default-roles';
 
 const day = (value: string) => new Date(`${value}T00:00:00.000Z`);
 
@@ -145,7 +146,12 @@ async function seed() {
           data: { email, passwordHash, fullName: 'Company Owner' },
         });
         await tx.membership.create({
-          data: { companyId: company.id, userId: user.id, roles: ['OWNER'] },
+          data: {
+            companyId: company.id,
+            userId: user.id,
+            roles: ['OWNER'],
+            isOwner: true,
+          },
         });
         companyId = company.id;
         seedOwnerUserId = user.id;
@@ -155,6 +161,7 @@ async function seed() {
       });
 
       await provisionStatutoryRules(tx, company.id);
+      await provisionStarterRoles(tx, company.id);
       const departmentRows = [
         {
           code: 'CORP',
