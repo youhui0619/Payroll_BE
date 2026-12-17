@@ -5,7 +5,9 @@ import {
   Actor,
   coverage,
   Coverage,
+  CoveredEmployee,
   coverageWhere,
+  covers,
   Grant,
   hasPermission,
   needsDepartments,
@@ -217,6 +219,55 @@ export class AccessService {
         },
       })) > 0
     );
+  }
+
+  /**
+   * Active members whose permission reaches the employee, owners included;
+   * the employee's own login is left out. Used to find approvers.
+   */
+  async holders(
+    companyId: string,
+    permission: PermissionKey,
+    employee: CoveredEmployee,
+    client: Client = this.db,
+  ): Promise<{ membershipId: string; userId: string }[]> {
+    const rows = await client.membership.findMany({
+      where: {
+        companyId,
+        active: true,
+        user: { active: true },
+        OR: [{ employeeId: null }, { employeeId: { not: employee.id } }],
+      },
+      select: { id: true, userId: true, employeeId: true, ...accessSelect },
+    });
+    const actors: Actor[] = rows.map((row) => ({
+      membershipId: row.id,
+      companyId,
+      userId: row.userId,
+      employeeId: row.employeeId,
+      isOwner: row.isOwner,
+      grants: grantsOf(row),
+    }));
+    const departments = actors.some((actor) =>
+      needsDepartments(actor, permission),
+    )
+      ? await client.department.findMany({
+          where: { companyId },
+          select: {
+            id: true,
+            parentDepartmentId: true,
+            headOfDepartmentId: true,
+          },
+        })
+      : [];
+    return actors
+      .filter((actor) =>
+        covers(coverage(actor, permission, departments), employee),
+      )
+      .map((actor) => ({
+        membershipId: actor.membershipId,
+        userId: actor.userId,
+      }));
   }
 }
 

@@ -5,6 +5,8 @@ import {
 } from '@nestjs/common';
 import { ClaimType, Membership, Prisma, RequestStatus } from '@prisma/client';
 import { Database } from '../database.module';
+import { Actor, CoveredEmployee } from '../auth/access';
+import { AccessService } from '../auth/access.service';
 import {
   notifyApproversInTransaction,
   notifyEmployeeInTransaction,
@@ -22,7 +24,6 @@ import {
   DecisionDto,
   decisionComment,
   fail,
-  privileged,
   selfEmployee,
 } from '../common/domain';
 import { receiptScanAccepted, validateClaimPolicy } from './claim-policy';
@@ -35,7 +36,10 @@ import {
 
 @Injectable()
 export class ClaimsService {
-  constructor(private db: Database) {}
+  constructor(
+    private db: Database,
+    private access: AccessService,
+  ) {}
 
   private serializeType(row: any) {
     return {
@@ -221,7 +225,7 @@ export class ClaimsService {
               ? 'Your claim was rejected.'
               : status === 'APPROVED'
                 ? 'Your claim was approved.'
-                : 'Your claim moved to the next approval stage.',
+                : 'Your claim was updated.',
           dedupeKey: `CLAIM_DECISION:${id}:${status}`,
           sourceType: 'CLAIM',
           sourceId: id,
@@ -231,10 +235,16 @@ export class ClaimsService {
     }
   }
 
+  /**
+   * Submits the claim. It is approved at once when the submitter may approve
+   * claims for this employee (and it is not their own); otherwise everyone
+   * whose claim.approve reaches the employee is notified.
+   */
   private async routeClaim(
     tx: Prisma.TransactionClient,
     m: Membership,
-    employee: { id: string; managerId: string | null },
+    actor: Actor,
+    employee: CoveredEmployee,
     type: Pick<
       ClaimType,
       | 'id'
@@ -248,44 +258,20 @@ export class ClaimsService {
     claimId: string,
     receipts: { id: string }[],
   ) {
-    const manager = employee.managerId
-      ? await tx.employee.findFirst({
-          where: {
-            companyId: m.companyId,
-            id: employee.managerId,
-            active: true,
-          },
-        })
-      : null;
-    const creatingForAnotherEmployee =
-      employee.id !== m.employeeId && privileged(m, ['OWNER', 'HR', 'FINANCE']);
-    const autoApprove = !manager && creatingForAnotherEmployee;
-    const approvalStage = autoApprove
-      ? null
-      : manager
-        ? ('MANAGER' as const)
-        : ('HR' as const);
-    const managerMembership = manager
-      ? await tx.membership.findFirst({
-          where: {
-            companyId: m.companyId,
-            employeeId: manager.id,
-            active: true,
-          },
-          select: { id: true },
-        })
-      : null;
+    const autoApprove =
+      employee.id !== actor.employeeId &&
+      (await this.access.canFor(actor, 'claim.approve', employee.id, tx));
     const submittedAt = new Date();
     const data = await tx.claim.update({
       where: { companyId_id: { companyId: m.companyId, id: claimId } },
       data: {
         status: autoApprove ? 'APPROVED' : 'PENDING',
-        approvalStage,
-        pendingApproverMembershipId: managerMembership?.id ?? null,
-        managerId: manager?.id ?? null,
+        approvalStage: null,
+        pendingApproverMembershipId: null,
+        managerId: employee.managerId,
         submittedAt,
         decisionComment: autoApprove
-          ? 'Auto-approved: created by HR, Finance or owner for an employee without an active reporting manager.'
+          ? 'Auto-approved: submitted by someone who may approve claims for this employee.'
           : null,
         decidedBy: autoApprove ? m.userId : null,
         policySnapshot: {
@@ -307,36 +293,51 @@ export class ClaimsService {
       'CLAIM_SUBMITTED',
       autoApprove ? 'APPROVED' : 'PENDING',
     );
-    if (!autoApprove)
+    if (!autoApprove) {
+      const approvers = await this.access.holders(
+        m.companyId,
+        'claim.approve',
+        employee,
+        tx,
+      );
       await notifyApproversInTransaction(tx, {
         companyId: m.companyId,
-        ...(data.managerId
-          ? { employeeId: data.managerId }
-          : { roles: ['OWNER', 'HR', 'FINANCE'] }),
+        userIds: approvers.map((approver) => approver.userId),
         kind: 'CLAIM_APPROVAL_REQUIRED',
         title: 'Claim approval required',
         message: 'An expense claim is waiting for your review.',
-        dedupeKey: `CLAIM_APPROVAL_REQUIRED:${claimId}:${approvalStage}`,
+        dedupeKey: `CLAIM_APPROVAL_REQUIRED:${claimId}`,
         sourceType: 'CLAIM',
         sourceId: claimId,
-        payload: {
-          status: 'PENDING',
-          approvalStage,
-          claimId,
-        },
+        payload: { status: 'PENDING', claimId },
         settingKey: 'claims',
       });
+    }
     return data;
   }
 
+  /** Your own record needs claim.apply; anyone else's needs claim.apply_on_behalf over them. */
   private async resolveEmployee(
     tx: Prisma.TransactionClient,
     m: Membership,
+    actor: Actor,
     employeeId?: string,
   ) {
-    if (!employeeId || employeeId === m.employeeId) return selfEmployee(tx, m);
-    if (!privileged(m, ['OWNER', 'HR', 'FINANCE']))
-      throw new ForbiddenException();
+    if (!employeeId || employeeId === m.employeeId) {
+      const self = await selfEmployee(tx, m);
+      if (!(await this.access.canFor(actor, 'claim.apply', self.id, tx)))
+        fail('PERMISSION_DENIED', 'You cannot submit claims.', 403);
+      return self;
+    }
+    if (
+      !(await this.access.canFor(
+        actor,
+        'claim.apply_on_behalf',
+        employeeId,
+        tx,
+      ))
+    )
+      throw new NotFoundException('Active employee not found.');
     const employee = await tx.employee.findFirst({
       where: { companyId: m.companyId, id: employeeId, active: true },
     });
@@ -344,7 +345,7 @@ export class ClaimsService {
     return employee;
   }
 
-  async detail(m: Membership, id: string) {
+  async detail(m: Membership, actor: Actor, id: string) {
     const data = await this.db.claim.findUnique({
       where: { companyId_id: { companyId: m.companyId, id } },
       include: {
@@ -371,16 +372,21 @@ export class ClaimsService {
         },
       },
     });
-    if (
-      !data ||
-      !(
-        m.employeeId === data.employeeId ||
-        privileged(m, ['OWNER', 'HR', 'FINANCE']) ||
-        (!!m.employeeId && m.employeeId === data.managerId)
-      )
-    )
+    if (!data || !(await this.mayView(actor, data.employeeId)))
       throw new NotFoundException();
     return { data: this.serializeClaim(data) };
+  }
+
+  /** Own claims, or claims of employees that claim.view, claim.approve or claim.pay reaches. */
+  private async mayView(actor: Actor, employeeId: string) {
+    if (actor.employeeId === employeeId) return true;
+    for (const permission of [
+      'claim.view',
+      'claim.approve',
+      'claim.pay',
+    ] as const)
+      if (await this.access.canFor(actor, permission, employeeId)) return true;
+    return false;
   }
 
   async edit(m: Membership, id: string, d: ClaimDto) {
@@ -404,12 +410,12 @@ export class ClaimsService {
     );
   }
 
-  async create(m: Membership, d: ClaimDto) {
+  async create(m: Membership, actor: Actor, d: ClaimDto) {
     if (new Prisma.Decimal(d.amount).lte(0))
       fail('INVALID_AMOUNT', 'Claim amount must be greater than zero.');
     return this.db.$transaction(
       async (tx) => {
-        const e = await this.resolveEmployee(tx, m, d.employeeId);
+        const e = await this.resolveEmployee(tx, m, actor, d.employeeId);
         const type = await tx.claimType.findFirst({
           where: { id: d.typeId, companyId: m.companyId, active: true },
         });
@@ -432,51 +438,47 @@ export class ClaimsService {
             companyId: m.companyId,
           },
         });
-        const data = await this.routeClaim(tx, m, e, type, created.id, []);
+        const data = await this.routeClaim(
+          tx,
+          m,
+          actor,
+          e,
+          type,
+          created.id,
+          [],
+        );
         return { data };
       },
       { isolationLevel: 'Serializable' },
     );
   }
 
-  async list(m: Membership, q: ClaimQueryDto, mode: 'own' | 'all' | 'pending') {
-    if (
-      mode === 'pending' &&
-      !m.employeeId &&
-      !privileged(m, ['OWNER', 'HR', 'FINANCE'])
-    )
-      return paginated([], 0, q, {
-        summary: { statusCounts: makeStatusCounts(REQUEST_STATUS_VALUES) },
-      });
+  /**
+   * own: your claims. all: claims of employees claim.view reaches.
+   * pending: claims awaiting a decision that you may approve (never your own).
+   */
+  async list(
+    m: Membership,
+    actor: Actor,
+    q: ClaimQueryDto,
+    mode: 'own' | 'all' | 'pending',
+  ) {
     if (q.from && q.to && q.to < q.from)
       fail('INVALID_RANGE', 'End date precedes start date.', 400);
     let where: Prisma.ClaimWhereInput = { companyId: m.companyId };
     if (mode === 'own') where.employeeId = (await selfEmployee(this.db, m)).id;
+    if (mode === 'all')
+      where.employee = {
+        is: await this.access.employeeWhere(actor, 'claim.view'),
+      };
     if (mode === 'pending')
       where = {
         ...where,
         status: 'PENDING',
-        ...(privileged(m, ['OWNER'])
-          ? {}
-          : {
-              OR: [
-                ...(privileged(m, ['HR', 'FINANCE'])
-                  ? [
-                      { approvalStage: 'HR' as const },
-                      { approvalStage: 'FINANCE' as const },
-                    ]
-                  : []),
-                ...(!privileged(m, ['HR', 'FINANCE']) && m.employeeId
-                  ? [
-                      {
-                        approvalStage: 'MANAGER' as const,
-                        managerId: m.employeeId,
-                      },
-                    ]
-                  : []),
-                { pendingApproverMembershipId: m.id },
-              ],
-            }),
+        employee: {
+          is: await this.access.employeeWhere(actor, 'claim.approve'),
+        },
+        ...(actor.employeeId ? { NOT: { employeeId: actor.employeeId } } : {}),
       };
     const statusWhere = where;
     const filters = {
@@ -549,7 +551,7 @@ export class ClaimsService {
     );
   }
 
-  async submit(m: Membership, id: string) {
+  async submit(m: Membership, actor: Actor, id: string) {
     return this.db.$transaction(
       async (tx) => {
         const row = await tx.claim.findUnique({
@@ -558,8 +560,7 @@ export class ClaimsService {
         if (!row) throw new NotFoundException();
         const employee = await selfEmployee(tx, m);
         if (row.employeeId !== employee.id) throw new ForbiddenException();
-        if (row.status === 'PENDING' && row.approvalStage)
-          return { data: row };
+        if (row.status === 'PENDING' && row.submittedAt) return { data: row };
         if (row.status !== 'PENDING')
           fail('INVALID_STATE', 'Only pending claims can be submitted.', 409);
         const type = await tx.claimType.findUnique({
@@ -586,14 +587,23 @@ export class ClaimsService {
             'All attached receipts must pass scanning before submission.',
             409,
           );
-        const data = await this.routeClaim(tx, m, employee, type, id, receipts);
+        const data = await this.routeClaim(
+          tx,
+          m,
+          actor,
+          employee,
+          type,
+          id,
+          receipts,
+        );
         return { data };
       },
       { isolationLevel: 'Serializable' },
     );
   }
 
-  async decide(m: Membership, id: string, d: DecisionDto) {
+  /** Single step: anyone whose claim.approve reaches the employee decides; never your own claim. */
+  async decide(m: Membership, actor: Actor, id: string, d: DecisionDto) {
     decisionComment(d);
     return this.db.$transaction(
       async (tx) => {
@@ -601,55 +611,37 @@ export class ClaimsService {
           where: { companyId_id: { companyId: m.companyId, id } },
         });
         if (!row) throw new NotFoundException();
+        if (row.employeeId === actor.employeeId)
+          throw new ForbiddenException('You cannot approve your own claim.');
+        if (
+          !(await this.access.canFor(
+            actor,
+            'claim.approve',
+            row.employeeId,
+            tx,
+          ))
+        ) {
+          if (await this.mayView(actor, row.employeeId))
+            throw new ForbiddenException(
+              'You cannot approve claims for this employee.',
+            );
+          throw new NotFoundException();
+        }
         if (row.status !== 'PENDING')
           fail('INVALID_STATE', 'Claim is not awaiting a decision.', 409);
-        if (row.employeeId === m.employeeId)
-          throw new ForbiddenException('You cannot approve your own claim.');
-        const allowed =
-          row.approvalStage === 'MANAGER'
-            ? m.employeeId === row.managerId ||
-              m.id === row.pendingApproverMembershipId ||
-              privileged(m, ['OWNER'])
-            : row.approvalStage === 'FINANCE'
-              ? privileged(m, ['OWNER', 'HR', 'FINANCE'])
-              : row.approvalStage === 'HR'
-                ? privileged(m, ['OWNER', 'HR', 'FINANCE'])
-                : false;
-        if (!allowed) throw new ForbiddenException();
         const status: RequestStatus =
-          d.decision === 'REJECT'
-            ? 'REJECTED'
-            : row.approvalStage === 'MANAGER'
-              ? 'PENDING'
-              : 'APPROVED';
-        const approvalStage =
-          status === 'PENDING' && row.approvalStage === 'MANAGER'
-            ? ('FINANCE' as const)
-            : null;
+          d.decision === 'REJECT' ? 'REJECTED' : 'APPROVED';
         const data = await tx.claim.update({
           where: { companyId_id: { companyId: m.companyId, id } },
           data: {
             status,
-            approvalStage,
+            approvalStage: null,
             pendingApproverMembershipId: null,
             decisionComment: d.comment,
             decidedBy: m.userId,
           },
         });
         await this.event(tx, m, id, 'CLAIM_' + d.decision, status, d.comment);
-        if (status === 'PENDING' && approvalStage === 'FINANCE')
-          await notifyApproversInTransaction(tx, {
-            companyId: m.companyId,
-            roles: ['OWNER', 'HR', 'FINANCE'],
-            kind: 'CLAIM_APPROVAL_REQUIRED',
-            title: 'Claim approval required',
-            message: 'An expense claim is waiting for Finance review.',
-            dedupeKey: `CLAIM_APPROVAL_REQUIRED:${id}:FINANCE`,
-            sourceType: 'CLAIM',
-            sourceId: id,
-            payload: { status, approvalStage, claimId: id },
-            settingKey: 'claims',
-          });
         return { data };
       },
       { isolationLevel: 'Serializable' },
@@ -686,7 +678,7 @@ export class ClaimsService {
     );
   }
 
-  async pay(m: Membership, id: string, d: PayClaimDto) {
+  async pay(m: Membership, actor: Actor, id: string, d: PayClaimDto) {
     if (!d.paymentReference.trim())
       fail('PAYMENT_REFERENCE_REQUIRED', 'Provide a payment reference.', 400);
     return this.db.$transaction(
@@ -694,7 +686,11 @@ export class ClaimsService {
         const row = await tx.claim.findUnique({
           where: { companyId_id: { companyId: m.companyId, id } },
         });
-        if (!row) throw new NotFoundException();
+        if (
+          !row ||
+          !(await this.access.canFor(actor, 'claim.pay', row.employeeId, tx))
+        )
+          throw new NotFoundException();
         // PAYROLL claims are settled by paying their payroll run.
         if (
           row.status !== 'APPROVED' ||

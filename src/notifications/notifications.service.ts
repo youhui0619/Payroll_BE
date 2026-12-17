@@ -89,6 +89,8 @@ export async function notifyApproversInTransaction(
   input: Omit<NotificationCreate, 'userId'> & {
     employeeId?: string;
     roles?: Role[];
+    /** Exact recipients, e.g. from AccessService.holders; takes precedence. */
+    userIds?: string[];
     settingKey?: 'leaveApplications' | 'claims';
   },
 ) {
@@ -100,24 +102,28 @@ export async function notifyApproversInTransaction(
     });
     if (settings && settings[input.settingKey] === false) return;
   }
-  const memberships = await tx.membership.findMany({
-    where: {
-      companyId: input.companyId,
-      active: true,
-      ...(input.employeeId
-        ? { employeeId: input.employeeId }
-        : { roles: { hasSome: input.roles ?? [] } }),
-    },
-    select: { userId: true },
-  });
+  const memberships = input.userIds
+    ? [...new Set(input.userIds)].map((userId) => ({ userId }))
+    : await tx.membership.findMany({
+        where: {
+          companyId: input.companyId,
+          active: true,
+          ...(input.employeeId
+            ? { employeeId: input.employeeId }
+            : { roles: { hasSome: input.roles ?? [] } }),
+        },
+        select: { userId: true },
+      });
   const {
     employeeId: _employeeId,
     roles: _roles,
+    userIds: _userIds,
     settingKey: _settingKey,
     ...notification
   } = input;
   void _employeeId;
   void _roles;
+  void _userIds;
   void _settingKey;
   for (const membership of memberships) {
     await createNotificationInTransaction(tx, {

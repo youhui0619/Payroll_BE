@@ -60,7 +60,7 @@ export class ClaimsController {
   @ScopedPermission('claim.apply', 'claim.apply_on_behalf')
   @Post()
   create(@Req() r: TenantRequest, @Body() d: ClaimDto) {
-    return this.service.create(r.membership, d);
+    return this.service.create(r.membership, r.actor, d);
   }
   @Patch('types/:id')
   @Permission('claim.type.manage')
@@ -86,23 +86,23 @@ export class ClaimsController {
   @OwnPermission('claim.view')
   @Get('me')
   own(@Req() r: TenantRequest, @Query() q: ClaimQueryDto) {
-    return this.service.list(r.membership, q, 'own');
+    return this.service.list(r.membership, r.actor, q, 'own');
   }
-  @Get() @Permission('claim.view') all(
+  @Get() @ScopedPermission('claim.view') all(
     @Req() r: TenantRequest,
     @Query() q: ClaimQueryDto,
   ) {
-    return this.service.list(r.membership, q, 'all');
+    return this.service.list(r.membership, r.actor, q, 'all');
   }
   @ScopedPermission('claim.approve')
   @Get('pending')
   pending(@Req() r: TenantRequest, @Query() q: ClaimQueryDto) {
-    return this.service.list(r.membership, q, 'pending');
+    return this.service.list(r.membership, r.actor, q, 'pending');
   }
   @ScopedPermission('claim.apply', 'claim.apply_on_behalf')
   @Post(':id/submit')
   submit(@Req() r: TenantRequest, @Param('id', ParseUUIDPipe) id: string) {
-    return this.service.submit(r.membership, id);
+    return this.service.submit(r.membership, r.actor, id);
   }
   @ScopedPermission('claim.view', 'claim.approve', 'claim.pay')
   @Get(':id')
@@ -110,7 +110,7 @@ export class ClaimsController {
     summary: 'Read a claim, receipts and complete decision history.',
   })
   detail(@Req() r: TenantRequest, @Param('id', ParseUUIDPipe) id: string) {
-    return this.service.detail(r.membership, id);
+    return this.service.detail(r.membership, r.actor, id);
   }
   @ScopedPermission('claim.apply', 'claim.apply_on_behalf')
   @Patch(':id')
@@ -129,7 +129,7 @@ export class ClaimsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: DecisionDto,
   ) {
-    return this.service.decide(r.membership, id, d);
+    return this.service.decide(r.membership, r.actor, id, d);
   }
   @ScopedPermission('claim.apply', 'claim.apply_on_behalf')
   @Post(':id/cancel')
@@ -137,7 +137,7 @@ export class ClaimsController {
     return this.service.cancel(r.membership, id);
   }
   @Post(':id/pay')
-  @Permission('claim.pay')
+  @ScopedPermission('claim.pay')
   @ApiOperation({
     summary:
       'Mark an approved BANK_TRANSFER or CASH claim as paid. PAYROLL claims are paid with their payroll run.',
@@ -147,6 +147,6 @@ export class ClaimsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: PayClaimDto,
   ) {
-    return this.service.pay(r.membership, id, d);
+    return this.service.pay(r.membership, r.actor, id, d);
   }
 }

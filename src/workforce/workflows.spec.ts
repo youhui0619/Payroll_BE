@@ -1,8 +1,9 @@
 import { AttendanceService } from '../attendance/attendance.service';
 import { LeaveService, workingDays } from '../leave/leave.service';
+import { AccessService } from '../auth/access.service';
 import { ClaimsService } from '../claims/claims.service';
 import { Membership, Prisma } from '@prisma/client';
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 const member = {
   id: 'membership',
   userId: 'user',
@@ -18,13 +19,11 @@ function database() {
         id: 'employee',
         joinedDate: new Date('2026-01-01'),
       }),
-      findUniqueOrThrow: jest
-        .fn()
-        .mockResolvedValue({
-          id: 'employee',
-          active: true,
-          joinedDate: new Date('2020-01-01'),
-        }),
+      findUniqueOrThrow: jest.fn().mockResolvedValue({
+        id: 'employee',
+        active: true,
+        joinedDate: new Date('2020-01-01'),
+      }),
       findMany: jest.fn(),
       findUnique: jest.fn(),
       count: jest.fn(),
@@ -59,13 +58,11 @@ function database() {
     },
     leavePolicy: {
       findMany: jest.fn(),
-      findUniqueOrThrow: jest
-        .fn()
-        .mockResolvedValue({
-          id: 'policy',
-          paid: true,
-          entitlementGrantMethod: 'MANUAL',
-        }),
+      findUniqueOrThrow: jest.fn().mockResolvedValue({
+        id: 'policy',
+        paid: true,
+        entitlementGrantMethod: 'MANUAL',
+      }),
     },
     payrollRun: { count: jest.fn().mockResolvedValue(0) },
     leaveEvent: { create: jest.fn() },
@@ -706,30 +703,62 @@ describe('claim workflow', () => {
     paymentMethod: 'BANK_TRANSFER',
     date: new Date('2026-01-01'),
   };
-  it('allows only the assigned manager or owner at the manager step', async () => {
+  const claims = (db: any) => new ClaimsService(db, new AccessService(db));
+  const actor = (employeeId: string | null, isOwner = false) => ({
+    membershipId: 'membership',
+    companyId: 'company',
+    userId: 'user',
+    employeeId,
+    isOwner,
+    grants: isOwner
+      ? []
+      : [
+          {
+            permission: 'claim.approve' as const,
+            scope: 'DIRECT_REPORTS' as const,
+            locationIds: [],
+            departmentIds: [],
+          },
+        ],
+  });
+  it('hides the claim from an approver whose scope does not reach the employee', async () => {
     const db = database();
     db.claim.findUnique.mockResolvedValue(row);
+    db.employee.count.mockResolvedValue(0);
     await expect(
-      new ClaimsService(db).decide(
-        { ...member, employeeId: 'someone', roles: ['FINANCE'] },
+      claims(db).decide(
+        { ...member, employeeId: 'someone' },
+        actor('someone'),
         'claim',
         { decision: 'APPROVE' },
       ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(db.claim.update).not.toHaveBeenCalled();
   });
-  it('moves manager approval to finance', async () => {
+  it('refuses approving your own claim', async () => {
     const db = database();
     db.claim.findUnique.mockResolvedValue(row);
-    await new ClaimsService(db).decide(
+    await expect(
+      claims(db).decide(member, actor('employee', true), 'claim', {
+        decision: 'APPROVE',
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+  it('approves in a single step when the approver reaches the employee', async () => {
+    const db = database();
+    db.claim.findUnique.mockResolvedValue(row);
+    db.employee.count.mockResolvedValue(1);
+    await claims(db).decide(
       { ...member, employeeId: 'manager' },
+      actor('manager'),
       'claim',
       { decision: 'APPROVE' },
     );
     expect(db.claim.update).toHaveBeenCalledWith({
       where: { companyId_id: { companyId: 'company', id: 'claim' } },
       data: expect.objectContaining({
-        status: 'PENDING',
-        approvalStage: 'FINANCE',
+        status: 'APPROVED',
+        approvalStage: null,
       }),
     });
   });
@@ -741,7 +770,7 @@ describe('claim workflow', () => {
       paymentMethod: 'PAYROLL',
     });
     await expect(
-      new ClaimsService(db).pay(member, 'claim', {
+      claims(db).pay(member, actor(null, true), 'claim', {
         paymentDate: '2026-02-01',
         paymentReference: 'bank',
       }),
@@ -751,7 +780,7 @@ describe('claim workflow', () => {
     const db = database();
     db.claim.findUnique.mockResolvedValue({ ...row, status: 'PAID' });
     await expect(
-      new ClaimsService(db).pay(member, 'claim', {
+      claims(db).pay(member, actor(null, true), 'claim', {
         paymentDate: '2026-02-01',
         paymentReference: 'bank',
       }),

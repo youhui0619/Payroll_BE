@@ -8,6 +8,10 @@ import { AttendanceService } from '../src/attendance/attendance.service';
 import { AttendanceAdjustmentsService } from '../src/attendance/attendance-adjustments.service';
 import { LeaveService } from '../src/leave/leave.service';
 import { ClaimsService } from '../src/claims/claims.service';
+import { Actor, Grant } from '../src/auth/access';
+import { AccessService } from '../src/auth/access.service';
+import { provisionStarterRoles } from '../src/auth/default-roles';
+import { PermissionKey } from '../src/auth/permissions';
 import { Database } from '../src/database.module';
 import { PayrollService } from '../src/payroll/payroll.service';
 import { FilesService } from '../src/files/files.service';
@@ -756,12 +760,53 @@ async function main() {
     console.log(
       'PASS ledger grants, concurrent approval, cancellation reversal',
     );
-    const claims = new ClaimsService(db as Database);
+    const claims = new ClaimsService(
+      db as Database,
+      new AccessService(db as Database),
+    );
+    const accessGrant = (
+      permission: PermissionKey,
+      scope: Grant['scope'] = 'OWN',
+    ): Grant => ({ permission, scope, locationIds: [], departmentIds: [] });
+    const ownerActor: Actor = {
+      membershipId: member.id,
+      companyId: company.id,
+      userId: user.id,
+      employeeId: null,
+      isOwner: true,
+      grants: [],
+    };
+    const memberActor: Actor = {
+      ...ownerActor,
+      employeeId: employee.id,
+      isOwner: false,
+      grants: [accessGrant('claim.apply'), accessGrant('claim.view')],
+    };
+    const managerActor: Actor = {
+      membershipId: managerMember.id,
+      companyId: company.id,
+      userId: managerUser.id,
+      employeeId: manager.id,
+      isOwner: false,
+      grants: [accessGrant('claim.approve', 'DIRECT_REPORTS')],
+    };
+    // The manager approves through the starter line_manager role.
+    await provisionStarterRoles(db as never, company.id);
+    const lineManager = await db.role.findFirstOrThrow({
+      where: { companyId: company.id, key: 'line_manager' },
+    });
+    await db.membershipRole.create({
+      data: {
+        companyId: company.id,
+        membershipId: managerMember.id,
+        roleId: lineManager.id,
+      },
+    });
     const type = (
       await claims.createType(owner, { code: 'TRAVEL', name: 'Travel' })
     ).data;
     const claim = (
-      await claims.create(member, {
+      await claims.create(member, memberActor, {
         typeId: type.id,
         date: '2026-01-01',
         amount: '50.25',
@@ -769,7 +814,7 @@ async function main() {
         paymentMethod: 'BANK_TRANSFER',
       })
     ).data;
-    await claims.submit(member, claim.id);
+    await claims.submit(member, memberActor, claim.id);
     assert.equal(
       await db.notification.count({
         where: {
@@ -780,24 +825,27 @@ async function main() {
       }),
       1,
     );
-    await claims.decide(owner, claim.id, { decision: 'APPROVE' });
-    await claims.decide(owner, claim.id, { decision: 'APPROVE' });
+    await claims.decide(owner, ownerActor, claim.id, { decision: 'APPROVE' });
+    await assert.rejects(() =>
+      claims.decide(owner, ownerActor, claim.id, { decision: 'APPROVE' }),
+    );
     const payments = await Promise.allSettled([
-      claims.pay(owner, claim.id, {
+      claims.pay(owner, ownerActor, claim.id, {
         paymentDate: '2026-01-02',
         paymentReference: 'REF',
       }),
-      claims.pay(owner, claim.id, {
+      claims.pay(owner, ownerActor, claim.id, {
         paymentDate: '2026-01-02',
         paymentReference: 'REF',
       }),
     ]);
     assert.equal(payments.filter((r) => r.status === 'fulfilled').length, 1);
-    console.log('PASS manager/finance workflow and single payment');
+    console.log('PASS single-step approval and single payment');
     const events = await db.claimEvent.findMany({
       where: { companyId: company.id, claimId: claim.id },
     });
-    assert.equal(events.length, 5);
+    // One decision fewer than the old two-step flow.
+    assert.equal(events.length, 4);
     assert.equal(
       await db.notification.count({
         where: {
@@ -806,7 +854,7 @@ async function main() {
           kind: 'CLAIM_DECISION',
         },
       }),
-      2,
+      1,
     );
     assert.equal(
       events.filter((event) => event.action === 'CLAIM_PAID').length,
@@ -870,9 +918,9 @@ async function main() {
       description: 'Receipt test',
       paymentMethod: 'BANK_TRANSFER',
     };
-    const draft = (await claims.create(member, input)).data;
+    const draft = (await claims.create(member, memberActor, input)).data;
     assert.equal(draft.status, 'PENDING');
-    assert.equal(draft.approvalStage, 'MANAGER');
+    assert.equal(draft.approvalStage, null);
     const receipt = await db.storedFile.create({
       data: {
         companyId: company.id,
@@ -887,7 +935,7 @@ async function main() {
         scanStatus: 'CLEAN',
       },
     });
-    const submitted = (await claims.submit(member, draft.id)).data;
+    const submitted = (await claims.submit(member, memberActor, draft.id)).data;
     assert.equal(submitted.managerId, manager.id);
     await assert.rejects(() => files.archive(member, receipt.id));
     await assert.rejects(() => claims.edit(member, draft.id, input));
@@ -898,24 +946,30 @@ async function main() {
       maxAmount: '1.00',
       active: false,
     });
-    const detail = (await claims.detail(member, draft.id)).data;
+    const detail = (await claims.detail(member, memberActor, draft.id)).data;
     assert.equal(
       (detail.policySnapshot as { maxAmount: string }).maxAmount,
       '100.00',
     );
-    await claims.decide({ ...member, employeeId: manager.id }, draft.id, {
-      decision: 'APPROVE',
-      comment: 'Manager reviewed',
-    });
-    await claims.decide(owner, draft.id, {
-      decision: 'REJECT',
-      comment: 'Finance rejected',
-    });
-    const history = (await claims.detail(member, draft.id)).data.events;
-    assert.ok(history.some((event) => event.comment === 'Manager reviewed'));
-    assert.ok(history.some((event) => event.comment === 'Finance rejected'));
+    // The employee cannot decide their own claim; their manager can.
     await assert.rejects(() =>
-      claims.detail({ ...member, companyId: other.id }, draft.id),
+      claims.decide(member, memberActor, draft.id, { decision: 'APPROVE' }),
+    );
+    await claims.decide(
+      { ...member, employeeId: manager.id },
+      managerActor,
+      draft.id,
+      { decision: 'REJECT', comment: 'Manager rejected' },
+    );
+    const history = (await claims.detail(member, memberActor, draft.id)).data
+      .events;
+    assert.ok(history.some((event) => event.comment === 'Manager rejected'));
+    await assert.rejects(() =>
+      claims.detail(
+        { ...member, companyId: other.id },
+        { ...memberActor, companyId: other.id },
+        draft.id,
+      ),
     );
     const privateDoc = await db.storedFile.create({
       data: {
@@ -941,8 +995,9 @@ async function main() {
     await assert.rejects(() => files.archive(finance, privateDoc.id));
     await files.archive(member, privateDoc.id);
     await assert.rejects(() => files.authorized(member, privateDoc.id));
-    const race = (await claims.create(member, { ...input, typeId: type.id }))
-      .data;
+    const race = (
+      await claims.create(member, memberActor, { ...input, typeId: type.id })
+    ).data;
     await claims.updateType(owner, type.id, {
       code: 'TRAVEL',
       name: 'Travel',
@@ -963,7 +1018,7 @@ async function main() {
       },
     });
     await Promise.allSettled([
-      claims.submit(member, race.id),
+      claims.submit(member, memberActor, race.id),
       files.archive(member, racingReceipt.id),
     ]);
     const raceResult = await db.claim.findUniqueOrThrow({
@@ -986,6 +1041,7 @@ async function main() {
       (
         await claims.list(
           member,
+          memberActor,
           { page: 1, pageSize: 20, employeeId: foreign.id },
           'own',
         )
@@ -994,6 +1050,7 @@ async function main() {
     );
     const filtered = await claims.list(
       member,
+      memberActor,
       {
         page: 1,
         pageSize: 20,
@@ -1022,9 +1079,12 @@ async function main() {
       await claims.createType(owner, { code: 'QUEUE', name: 'Queue test' })
     ).data;
     const queueClaim = (
-      await claims.create(member, { ...input, typeId: queueType.id })
+      await claims.create(member, memberActor, {
+        ...input,
+        typeId: queueType.id,
+      })
     ).data;
-    await claims.submit(member, queueClaim.id);
+    await claims.submit(member, memberActor, queueClaim.id);
     const queueLeave = (
       await leave.create(member, {
         policyId: policy.id,
@@ -1036,8 +1096,14 @@ async function main() {
     ).data;
     await leave.submit(member, queueLeave.id);
     assert.ok(
-      (await claims.list(owner, { page: 1, pageSize: 20 }, 'pending')).data
-        .length > 0,
+      (
+        await claims.list(
+          owner,
+          ownerActor,
+          { page: 1, pageSize: 20 },
+          'pending',
+        )
+      ).data.length > 0,
     );
     assert.ok(
       (await leave.pending(owner, { page: 1, pageSize: 20 })).data.length > 0,
@@ -1046,6 +1112,7 @@ async function main() {
       (
         await claims.list(
           { ...member, employeeId: null },
+          { ...memberActor, employeeId: null },
           { page: 1, pageSize: 20 },
           'pending',
         )
@@ -1487,9 +1554,7 @@ async function main() {
       )._sum.days?.toString(),
       '14',
     );
-    console.log(
-      'PASS stale request status and balance adjustment protection',
-    );
+    console.log('PASS stale request status and balance adjustment protection');
     await assert.rejects(() =>
       definitions.save(owner, {
         ...basicDefinition,
