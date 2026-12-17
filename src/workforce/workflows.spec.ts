@@ -12,6 +12,22 @@ const member = {
   roles: ['EMPLOYEE'],
   active: true,
 } as Membership;
+const act = (m: any) => ({
+  membershipId: m.id,
+  companyId: m.companyId,
+  userId: m.userId,
+  employeeId: m.employeeId,
+  // Legacy admin roles in these fixtures stand for full access.
+  isOwner: (m.roles ?? []).some((role: string) =>
+    ['OWNER', 'HR', 'FINANCE'].includes(role),
+  ),
+  grants: (['leave.view', 'leave.apply'] as const).map((permission) => ({
+    permission,
+    scope: 'OWN' as const,
+    locationIds: [],
+    departmentIds: [],
+  })),
+});
 function database() {
   const tx: any = {
     employee: {
@@ -274,6 +290,7 @@ describe('leave balances and decisions', () => {
 
     const result = await new LeaveService(db).overview(
       { ...member, roles: ['HR'] },
+      act({ ...member, roles: ['HR'] }),
       {
         page: 1,
         pageSize: 20,
@@ -348,13 +365,18 @@ describe('leave balances and decisions', () => {
 
     const result = await new LeaveService(db).list(
       { ...member, roles: ['HR'] },
+      act({ ...member, roles: ['HR'] }),
       { page: 1, pageSize: 20, employeeId: 'employee' },
       true,
     );
 
     expect(db.leaveRequest.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { companyId: 'company', employeeId: 'employee' },
+        where: {
+          companyId: 'company',
+          employeeId: 'employee',
+          employee: { is: { companyId: 'company' } },
+        },
         skip: 0,
         take: 20,
       }),
@@ -381,6 +403,7 @@ describe('leave balances and decisions', () => {
 
     await new LeaveService(db).pending(
       { ...member, roles: ['OWNER'] },
+      act({ ...member, roles: ['OWNER'] }),
       { page: 1, pageSize: 20 },
     );
 
@@ -419,6 +442,7 @@ describe('leave balances and decisions', () => {
 
     const result = await new LeaveService(db).pending(
       { ...member, roles: ['OWNER'] },
+      act({ ...member, roles: ['OWNER'] }),
       { page: 1, pageSize: 20 },
     );
 
@@ -443,6 +467,7 @@ describe('leave balances and decisions', () => {
 
     await new LeaveService(db).pending(
       { ...member, roles: ['OWNER'] },
+      act({ ...member, roles: ['OWNER'] }),
       { page: 1, pageSize: 20, statuses: ['APPROVED', 'REJECTED'] },
     );
 
@@ -482,7 +507,9 @@ describe('leave balances and decisions', () => {
     db.leaveLedger.groupBy.mockResolvedValue([]);
     db.leaveRequest.groupBy.mockResolvedValue([]);
 
-    const result = await new LeaveService(db).balance(member, { year: 2026 });
+    const result = await new LeaveService(db).balance(member, act(member), {
+      year: 2026,
+    });
 
     const policyQuery = db.leavePolicy.findMany.mock.calls[0][0];
     expect(policyQuery.where.AND[0].OR).toEqual([
@@ -503,7 +530,9 @@ describe('leave balances and decisions', () => {
     db.leaveLedger.groupBy.mockResolvedValue([]);
     db.leaveRequest.groupBy.mockResolvedValue([]);
 
-    const result = await new LeaveService(db).balance(member, { year: 2026 });
+    const result = await new LeaveService(db).balance(member, act(member), {
+      year: 2026,
+    });
 
     const policyQuery = db.leavePolicy.findMany.mock.calls[0][0];
     expect(policyQuery.where.AND[0]).toEqual({ code: { in: [] } });
@@ -518,12 +547,13 @@ describe('leave balances and decisions', () => {
       status: 'APPROVED',
     });
     await expect(
-      new LeaveService(db).cancel(member, 'leave'),
+      new LeaveService(db).cancel(member, act(member), 'leave'),
     ).rejects.toMatchObject({ response: { code: 'PAYROLL_PERIOD_LOCKED' } });
     db.leaveRequest.findUnique.mockResolvedValue(leave);
     await expect(
       new LeaveService(db).decide(
         { ...member, employeeId: null, roles: ['HR'] },
+        act({ ...member, employeeId: null, roles: ['HR'] }),
         'leave',
         { decision: 'APPROVE' },
       ),
@@ -535,9 +565,14 @@ describe('leave balances and decisions', () => {
     const db = database();
     db.leaveRequest.findUnique.mockResolvedValue(leave);
     await expect(
-      new LeaveService(db).decide({ ...member, roles: ['HR'] }, 'leave', {
-        decision: 'APPROVE',
-      }),
+      new LeaveService(db).decide(
+        { ...member, roles: ['HR'] },
+        act({ ...member, roles: ['HR'] }),
+        'leave',
+        {
+          decision: 'APPROVE',
+        },
+      ),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
   it('blocks a request against future monthly entitlement even with an old full-year accrual', async () => {
@@ -564,7 +599,7 @@ describe('leave balances and decisions', () => {
       db.leavePolicy.findMany.mockResolvedValue([policy]);
       db.leaveRequest.groupBy.mockResolvedValue([]);
       const service = new LeaveService(db);
-      const overview = await service.overview(member, {
+      const overview = await service.overview(member, act(member), {
         page: 1,
         pageSize: 10,
         year: 2026,
@@ -641,6 +676,7 @@ describe('leave balances and decisions', () => {
     db.leaveRequest.update.mockResolvedValue({ ...leave, status: 'APPROVED' });
     await new LeaveService(db).decide(
       { ...member, userId: 'hr', employeeId: null, roles: ['HR'] },
+      act({ ...member, userId: 'hr', employeeId: null, roles: ['HR'] }),
       'leave',
       { decision: 'APPROVE' },
     );
@@ -658,7 +694,7 @@ describe('leave balances and decisions', () => {
   });
   it('requires a rejection comment', async () => {
     await expect(
-      new LeaveService(database()).decide(member, 'leave', {
+      new LeaveService(database()).decide(member, act(member), 'leave', {
         decision: 'REJECT',
       }),
     ).rejects.toMatchObject({ response: { code: 'COMMENT_REQUIRED' } });
@@ -672,6 +708,7 @@ describe('leave balances and decisions', () => {
     await expect(
       new LeaveService(db).decide(
         { ...member, employeeId: null, roles: ['HR'] },
+        act({ ...member, employeeId: null, roles: ['HR'] }),
         'leave',
         { decision: 'APPROVE' },
       ),
@@ -683,7 +720,7 @@ describe('leave balances and decisions', () => {
       ...leave,
       status: 'APPROVED',
     });
-    await new LeaveService(db).cancel(member, 'leave');
+    await new LeaveService(db).cancel(member, act(member), 'leave');
     expect(db.leaveLedger.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         idempotencyKey: 'reverse:leave',
