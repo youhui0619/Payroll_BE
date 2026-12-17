@@ -44,7 +44,7 @@ export class CommissionController {
   @Post('records')
   @Permission('commission.manage')
   createRecord(@Req() r: TenantRequest, @Body() d: CommissionRecordDto) {
-    return this.service.createRecord(r.membership, d);
+    return this.service.createRecord(r.membership, d, r.actor);
   }
 
   @Get('records/:id')
@@ -64,7 +64,7 @@ export class CommissionController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: UpdateCommissionRecordDto,
   ) {
-    return this.service.updateRecord(r.membership, id, d);
+    return this.service.updateRecord(r.membership, id, d, r.actor);
   }
 
   @Delete('records/:id')

@@ -13,6 +13,7 @@ import {
   decisionComment,
   fail,
   forbidSelfPayChange,
+  SelfPayActor,
   privileged,
 } from '../common/domain';
 import { paginated } from '../common/page.dto';
@@ -85,12 +86,17 @@ export class CommissionService {
     return rows.map((row) => this.serializeRecord(row, users));
   }
 
-  private async serializeOne(db: Prisma.TransactionClient | Database, row: any) {
+  private async serializeOne(
+    db: Prisma.TransactionClient | Database,
+    row: any,
+  ) {
     return (await this.serializeRecords(db, [row]))[0];
   }
 
   private serializeRecord(row: any, users = new Map<string, UserSummary>()) {
-    const approver = row.approvedBy ? (users.get(row.approvedBy) ?? null) : null;
+    const approver = row.approvedBy
+      ? (users.get(row.approvedBy) ?? null)
+      : null;
     const creator = row.createdBy ? (users.get(row.createdBy) ?? null) : null;
     return {
       ...row,
@@ -170,10 +176,7 @@ export class CommissionService {
     });
   }
 
-  private normalize(
-    d: Partial<CommissionRecordDto>,
-    current?: any,
-  ) {
+  private normalize(d: Partial<CommissionRecordDto>, current?: any) {
     const paymentMode = d.paymentMode ?? current?.paymentMode ?? 'ONE_TIME';
     if (!(PAYMENT_MODES as readonly string[]).includes(paymentMode))
       fail('INVALID_PAYMENT_MODE', 'Choose ONE_TIME or RECURRING.', 400);
@@ -183,12 +186,17 @@ export class CommissionService {
         ? new Prisma.Decimal(current?.amount ?? 0)
         : new Prisma.Decimal(String(d.amount));
     if (!amount.isFinite() || amount.lte(0) || amount.gte('1000000000000'))
-      fail('INVALID_COMMISSION_AMOUNT', 'Commission amount must be positive.', 400);
+      fail(
+        'INVALID_COMMISSION_AMOUNT',
+        'Commission amount must be positive.',
+        400,
+      );
 
     const effectiveFrom = d.effectiveFrom
       ? dateOnly(d.effectiveFrom)
       : current?.effectiveFrom;
-    if (!effectiveFrom) fail('EFFECTIVE_FROM_REQUIRED', 'Effective start date is required.', 400);
+    if (!effectiveFrom)
+      fail('EFFECTIVE_FROM_REQUIRED', 'Effective start date is required.', 400);
 
     let effectiveTo: Date | null =
       d.effectiveTo === undefined
@@ -213,15 +221,21 @@ export class CommissionService {
           ? (current?.description ?? null)
           : d.description?.trim() || null,
       notes:
-        d.notes === undefined ? (current?.notes ?? null) : d.notes?.trim() || null,
+        d.notes === undefined
+          ? (current?.notes ?? null)
+          : d.notes?.trim() || null,
     };
   }
 
-  async createRecord(m: Membership, d: CommissionRecordDto) {
+  async createRecord(
+    m: Membership,
+    d: CommissionRecordDto,
+    actor?: SelfPayActor,
+  ) {
     return this.db.$transaction(
       async (tx) => {
         const employee = await this.resolveEmployee(tx, m, d.employeeId);
-        forbidSelfPayChange(m, employee.id);
+        forbidSelfPayChange(m, employee.id, actor);
         const values = this.normalize(d);
         const code = await this.generateCode(
           tx,
@@ -247,7 +261,12 @@ export class CommissionService {
     );
   }
 
-  async updateRecord(m: Membership, id: string, d: UpdateCommissionRecordDto) {
+  async updateRecord(
+    m: Membership,
+    id: string,
+    d: UpdateCommissionRecordDto,
+    actor?: SelfPayActor,
+  ) {
     return this.db.$transaction(
       async (tx) => {
         const current = await tx.employeeCommission.findUnique({
@@ -256,14 +275,14 @@ export class CommissionService {
         if (!current) throw new NotFoundException();
         if (current.status !== 'PENDING')
           fail('INVALID_STATE', 'Only pending commissions can be edited.', 409);
-        forbidSelfPayChange(m, current.employeeId);
+        forbidSelfPayChange(m, current.employeeId, actor);
 
         const employee = await this.resolveEmployee(
           tx,
           m,
           d.employeeId ?? current.employeeId,
         );
-        forbidSelfPayChange(m, employee.id);
+        forbidSelfPayChange(m, employee.id, actor);
         const values = this.normalize(d, current);
         const employeeChanged = employee.id !== current.employeeId;
         const dateChanged =
@@ -301,7 +320,11 @@ export class CommissionService {
         });
         if (!current) throw new NotFoundException();
         if (current.status !== 'PENDING')
-          fail('INVALID_STATE', 'Only pending commissions can be deleted.', 409);
+          fail(
+            'INVALID_STATE',
+            'Only pending commissions can be deleted.',
+            409,
+          );
         await tx.employeeCommission.delete({
           where: { companyId_id: { companyId: m.companyId, id } },
         });
@@ -350,7 +373,9 @@ export class CommissionService {
               { code: { contains: q.search, mode: 'insensitive' } },
               { referenceId: { contains: q.search, mode: 'insensitive' } },
               { description: { contains: q.search, mode: 'insensitive' } },
-              { employee: { name: { contains: q.search, mode: 'insensitive' } } },
+              {
+                employee: { name: { contains: q.search, mode: 'insensitive' } },
+              },
               {
                 employee: {
                   employeeNo: { contains: q.search, mode: 'insensitive' },
@@ -380,18 +405,16 @@ export class CommissionService {
         }),
       ),
     );
-    return paginated(
-      await this.serializeRecords(this.db, rows),
-      total,
-      q,
-      {
-        summary: {
-          statusCounts: Object.fromEntries(
-            RECORD_STATUSES.map((status, index) => [status, statusCountValues[index]]),
-          ),
-        },
+    return paginated(await this.serializeRecords(this.db, rows), total, q, {
+      summary: {
+        statusCounts: Object.fromEntries(
+          RECORD_STATUSES.map((status, index) => [
+            status,
+            statusCountValues[index],
+          ]),
+        ),
       },
-    );
+    });
   }
 
   async decideRecord(m: Membership, id: string, d: DecisionDto) {
@@ -403,9 +426,15 @@ export class CommissionService {
         });
         if (!row) throw new NotFoundException();
         if (row.status !== 'PENDING')
-          fail('INVALID_STATE', 'Commission record is not awaiting approval.', 409);
+          fail(
+            'INVALID_STATE',
+            'Commission record is not awaiting approval.',
+            409,
+          );
         if (row.employeeId === m.employeeId)
-          throw new ForbiddenException('You cannot approve your own commission.');
+          throw new ForbiddenException(
+            'You cannot approve your own commission.',
+          );
         const status = d.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
         const data = await tx.employeeCommission.update({
           where: { companyId_id: { companyId: m.companyId, id } },
@@ -432,7 +461,11 @@ export class CommissionService {
         });
         if (!row) throw new NotFoundException();
         if (!['PENDING', 'APPROVED'].includes(row.status))
-          fail('INVALID_STATE', 'Only pending or approved commissions can be cancelled.', 409);
+          fail(
+            'INVALID_STATE',
+            'Only pending or approved commissions can be cancelled.',
+            409,
+          );
         if (row.payrollRunId)
           fail(
             'COMMISSION_IN_PAYROLL',

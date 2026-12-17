@@ -224,7 +224,7 @@ export class EmployeesController {
     };
     await this.keepInScope(req, next);
     await this.reachPay(req, current, dto.basicSalary);
-    forbidSelfEmployeeChange(req.membership, id, dto);
+    forbidSelfEmployeeChange(req.membership, id, dto, req.actor);
     return this.service.update(req.membership.companyId, id, dto);
   }
   @Post(':id/activate') async activate(
@@ -283,7 +283,7 @@ export class EmployeesController {
     @Body() dto: SalaryDto,
   ) {
     await this.reach(req, id, 'employee.salary.manage');
-    forbidSelfPayChange(req.membership, id);
+    forbidSelfPayChange(req.membership, id, req.actor);
     return this.service.addSalary(req.membership.companyId, id, dto);
   }
 }

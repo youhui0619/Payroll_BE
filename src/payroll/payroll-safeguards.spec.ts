@@ -21,8 +21,19 @@ const member = (roles: string[], employeeId: string | null = 'self') =>
     companyId: 'company',
     employeeId,
     roles,
+    isOwner: roles.includes('OWNER'),
     active: true,
   }) as any;
+const actor = (permissions: string[]) => ({
+  employeeId: 'self',
+  isOwner: false,
+  grants: permissions.map((permission) => ({
+    permission: permission as never,
+    scope: 'OWN' as const,
+    locationIds: [],
+    departmentIds: [],
+  })),
+});
 const code = (fn: () => unknown) => {
   try {
     fn();
@@ -129,6 +140,28 @@ describe('self-pay safeguards', () => {
     );
     expect(
       code(() => forbidSelfPayChange(member(['OWNER', 'EMPLOYEE']), 'self')),
+    ).toBe(undefined);
+  });
+
+  it('allows your own pay changes only with payroll.self_pay.manage', () => {
+    const hr = member(['HR']);
+    expect(
+      code(() => forbidSelfPayChange(hr, 'self', actor(['employee.manage']))),
+    ).toBe('SELF_PAY_CHANGE_FORBIDDEN');
+    expect(
+      code(() =>
+        forbidSelfPayChange(hr, 'self', actor(['payroll.self_pay.manage'])),
+      ),
+    ).toBe(undefined);
+    expect(
+      code(() =>
+        forbidSelfEmployeeChange(
+          hr,
+          'self',
+          { bankAccount: '1' },
+          actor(['payroll.self_pay.manage']),
+        ),
+      ),
     ).toBe(undefined);
   });
 

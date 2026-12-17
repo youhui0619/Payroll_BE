@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Membership, Prisma } from '@prisma/client';
+import { Actor, hasPermission } from '../auth/access';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsIn, IsOptional, IsString, Length } from 'class-validator';
 export function fail(code: string, message: string, status = 422): never {
@@ -21,13 +22,28 @@ export function localDate(value: Date, timezone: string) {
 }
 export const privileged = (m: Membership, roles: string[]) =>
   m.roles.some((role) => roles.includes(role));
+/** Who is acting, for the self-pay rule. */
+export type SelfPayActor = Pick<Actor, 'employeeId' | 'isOwner' | 'grants'>;
+
 /**
- * HR and Finance may not change pay for their own employee record; another
- * administrator must do it. OWNER is exempt because a company may have no
- * one else to set the owner's pay.
+ * Administrators may not change pay on their own employee record; another
+ * administrator must do it, unless they hold payroll.self_pay.manage. Owners
+ * hold every permission, so a company with a single administrator still
+ * works. Without `actor`, only the owner flag exempts.
  */
-export function forbidSelfPayChange(m: Membership, employeeId: string) {
-  if (m.employeeId === employeeId && !privileged(m, ['OWNER']))
+export function forbidSelfPayChange(
+  m: Membership,
+  employeeId: string,
+  actor: SelfPayActor = {
+    employeeId: m.employeeId,
+    isOwner: m.isOwner,
+    grants: [],
+  },
+) {
+  if (
+    actor.employeeId === employeeId &&
+    !hasPermission(actor as Actor, 'payroll.self_pay.manage')
+  )
     fail(
       'SELF_PAY_CHANGE_FORBIDDEN',
       'Another administrator must change pay details on your own employee record.',
@@ -64,17 +80,18 @@ export const SELF_EDITABLE_EMPLOYEE_FIELDS: ReadonlySet<string> = new Set([
   'emergencyContactState',
   'emergencyContactCountry',
 ]);
-/** Rejects a non-owner's change to pay, bank, statutory or employment fields on their own record. */
+/** Rejects a change to pay, bank, statutory or employment fields on your own record (see forbidSelfPayChange). */
 export function forbidSelfEmployeeChange(
   m: Membership,
   employeeId: string,
   dto: object,
+  actor?: SelfPayActor,
 ) {
   const restricted = Object.entries(dto).some(
     ([key, value]) =>
       value !== undefined && !SELF_EDITABLE_EMPLOYEE_FIELDS.has(key),
   );
-  if (restricted) forbidSelfPayChange(m, employeeId);
+  if (restricted) forbidSelfPayChange(m, employeeId, actor);
 }
 export async function selfEmployee(
   tx: Prisma.TransactionClient,

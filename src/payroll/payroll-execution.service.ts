@@ -198,16 +198,17 @@ export class PayrollExecutionService {
   ) {
     const ids = (
       key: 'claimSources' | 'overtimeSources' | 'commissionSources',
-    ) => [
-      ...new Set(
-        snapshots.flatMap((row) => {
-          const sources = (row.snapshot as any)?.input?.[key];
-          return Array.isArray(sources)
-            ? sources.map((source: any) => source.id).filter(Boolean)
-            : [];
-        }),
-      ),
-    ] as string[];
+    ) =>
+      [
+        ...new Set(
+          snapshots.flatMap((row) => {
+            const sources = (row.snapshot as any)?.input?.[key];
+            return Array.isArray(sources)
+              ? sources.map((source: any) => source.id).filter(Boolean)
+              : [];
+          }),
+        ),
+      ] as string[];
     const claimIds = ids('claimSources');
     const overtimeIds = ids('overtimeSources');
     const commissionIds = ids('commissionSources');
@@ -405,10 +406,10 @@ export class PayrollExecutionService {
             'Only a calculated payroll run can be approved.',
             409,
           );
-        // Maker-checker: HR/Finance cannot approve a run they calculated.
-        // OWNER is exempt so a company with a single administrator can run
-        // payroll. Runs calculated before calculatedBy existed have no maker.
-        if (run.calculatedBy === m.userId && !privileged(m, ['OWNER']))
+        // Maker-checker: nobody approves a run they calculated. Owners are
+        // exempt so a company with a single administrator can run payroll.
+        // Runs calculated before calculatedBy existed have no maker.
+        if (run.calculatedBy === m.userId && !m.isOwner)
           fail(
             'PAYROLL_SELF_APPROVAL',
             'Another administrator must approve a payroll run you calculated.',
@@ -552,24 +553,32 @@ export class PayrollExecutionService {
                       pageSize: payslipSettings.pageSize,
                       pageOrientation: payslipSettings.pageOrientation,
                       pdfFilenameFormat: payslipSettings.pdfFilenameFormat,
-                      passwordProtectedPdf: payslipSettings.passwordProtectedPdf,
+                      passwordProtectedPdf:
+                        payslipSettings.passwordProtectedPdf,
                       employeeVisibility: payslipSettings.employeeVisibility,
                       notifyEmployees: payslipSettings.notifyEmployees,
                       employeeDetails: payslipSettings.employeeDetails,
-                      departmentAndPosition: payslipSettings.departmentAndPosition,
+                      departmentAndPosition:
+                        payslipSettings.departmentAndPosition,
                       employmentType: payslipSettings.employmentType,
-                      payPeriodAndPaymentDate: payslipSettings.payPeriodAndPaymentDate,
+                      payPeriodAndPaymentDate:
+                        payslipSettings.payPeriodAndPaymentDate,
                       salaryAndEarnings: payslipSettings.salaryAndEarnings,
                       itemizedDeductions: payslipSettings.itemizedDeductions,
-                      employerContributions: payslipSettings.employerContributions,
+                      employerContributions:
+                        payslipSettings.employerContributions,
                       yearToDateTotals: payslipSettings.yearToDateTotals,
                       leaveBalance: payslipSettings.leaveBalance,
-                      employeeExpensesList: payslipSettings.employeeExpensesList,
-                      dailyAttendanceRecord: payslipSettings.dailyAttendanceRecord,
+                      employeeExpensesList:
+                        payslipSettings.employeeExpensesList,
+                      dailyAttendanceRecord:
+                        payslipSettings.dailyAttendanceRecord,
                       leaveList: payslipSettings.leaveList,
                       bankAccountDetails: payslipSettings.bankAccountDetails,
-                      maskBankAccountNumber: payslipSettings.maskBankAccountNumber,
-                      displayFooterMessage: payslipSettings.displayFooterMessage,
+                      maskBankAccountNumber:
+                        payslipSettings.maskBankAccountNumber,
+                      displayFooterMessage:
+                        payslipSettings.displayFooterMessage,
                       footerText: payslipSettings.footerText,
                     }
                   : null,

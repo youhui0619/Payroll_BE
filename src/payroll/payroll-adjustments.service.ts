@@ -2,7 +2,12 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { Membership, Prisma } from '@prisma/client';
 import { Database } from '../database.module';
 import { isPayrollEligible } from './payroll-eligibility';
-import { audit, fail, forbidSelfPayChange } from '../common/domain';
+import {
+  audit,
+  fail,
+  forbidSelfPayChange,
+  SelfPayActor,
+} from '../common/domain';
 import { PageDto, paginated } from '../common/page.dto';
 import {
   PayrollAdjustmentDto,
@@ -22,8 +27,13 @@ export class PayrollAdjustmentsService {
     return run;
   }
 
-  async create(m: Membership, targetRunId: string, d: PayrollAdjustmentDto) {
-    forbidSelfPayChange(m, d.employeeId);
+  async create(
+    m: Membership,
+    targetRunId: string,
+    d: PayrollAdjustmentDto,
+    actor?: SelfPayActor,
+  ) {
+    forbidSelfPayChange(m, d.employeeId, actor);
     if (['BASIC', 'UNPAID_LEAVE'].includes(d.componentCode))
       fail(
         'RESERVED_PAYROLL_COMPONENT',
@@ -222,6 +232,7 @@ export class PayrollAdjustmentsService {
     targetRunId: string,
     id: string,
     d: PayrollAdjustmentVoidDto,
+    actor?: SelfPayActor,
   ) {
     const reason = d.reason.trim();
     if (!reason)
@@ -244,7 +255,7 @@ export class PayrollAdjustmentsService {
           include: { input: true },
         });
         if (!adjustment) throw new NotFoundException();
-        forbidSelfPayChange(m, adjustment.employeeId);
+        forbidSelfPayChange(m, adjustment.employeeId, actor);
         if (adjustment.input.voidedAt) {
           if (adjustment.input.voidReason !== reason)
             fail(

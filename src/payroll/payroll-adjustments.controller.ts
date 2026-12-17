@@ -41,7 +41,7 @@ export class PayrollAdjustmentsController {
     @Param('runId', ParseUUIDPipe) runId: string,
     @Body() d: PayrollAdjustmentDto,
   ) {
-    return this.service.create(r.membership, runId, d);
+    return this.service.create(r.membership, runId, d, r.actor);
   }
   @Permission('payroll.view')
   @Get()
@@ -65,6 +65,6 @@ export class PayrollAdjustmentsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: PayrollAdjustmentVoidDto,
   ) {
-    return this.service.void(r.membership, runId, id, d);
+    return this.service.void(r.membership, runId, id, d, r.actor);
   }
 }
