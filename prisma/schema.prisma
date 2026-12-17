@@ -1091,6 +1091,8 @@ model PayrollRun {
   month                      Int
   status                     PayrollStatus               @default(DRAFT)
   createdBy                  String                      @db.Uuid
+  calculatedBy               String?                     @db.Uuid
+  calculatedAt               DateTime?                   @db.Timestamptz(3)
   approvedBy                 String?                     @db.Uuid
   approvedAt                 DateTime?                   @db.Timestamptz(3)
   publishedAt                DateTime?                   @db.Timestamptz(3)

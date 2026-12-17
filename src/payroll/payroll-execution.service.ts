@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Membership, Prisma } from '@prisma/client';
 import { Database } from '../database.module';
+import { payrollEmployeeWhere } from './payroll-eligibility';
 import { audit, dateOnly, fail, privileged } from '../common/domain';
 import { PageDto, paginated } from '../common/page.dto';
 import { CalculationPreviewDto } from './calculation-preview.dto';
@@ -272,11 +273,7 @@ export class PayrollExecutionService {
             409,
           );
         const employees = await tx.employee.findMany({
-          where: {
-            companyId: m.companyId,
-            active: true,
-            joinedDate: { lt: new Date(Date.UTC(run.year, run.month, 1)) },
-          },
+          where: payrollEmployeeWhere(m.companyId, run.year, run.month),
           include: { department: true, position: true },
           orderBy: [{ employeeNo: 'asc' }, { id: 'asc' }],
           take: 5001,
@@ -289,7 +286,7 @@ export class PayrollExecutionService {
         if (!employees.length)
           fail(
             'PAYROLL_EMPLOYEES_REQUIRED',
-            'No active employees are eligible for this payroll run.',
+            'No employees are eligible for this payroll run.',
           );
         const company = await tx.company.findUniqueOrThrow({
           where: { id: m.companyId },
@@ -385,7 +382,11 @@ export class PayrollExecutionService {
         await this.linkSources(tx, m.companyId, runId, snapshots);
         const updated = await tx.payrollRun.update({
           where: { companyId_id: { companyId: m.companyId, id: runId } },
-          data: { status: 'CALCULATED' },
+          data: {
+            status: 'CALCULATED',
+            calculatedBy: m.userId,
+            calculatedAt: new Date(),
+          },
         });
         await audit(tx, m, 'PAYROLL_CALCULATED', runId);
         return this.executionResponse(updated, snapshots.length);
@@ -403,6 +404,15 @@ export class PayrollExecutionService {
             'INVALID_STATE',
             'Only a calculated payroll run can be approved.',
             409,
+          );
+        // Maker-checker: HR/Finance cannot approve a run they calculated.
+        // OWNER is exempt so a company with a single administrator can run
+        // payroll. Runs calculated before calculatedBy existed have no maker.
+        if (run.calculatedBy === m.userId && !privileged(m, ['OWNER']))
+          fail(
+            'PAYROLL_SELF_APPROVAL',
+            'Another administrator must approve a payroll run you calculated.',
+            403,
           );
         const count = await tx.payrollEmployee.count({
           where: { companyId: m.companyId, runId },
@@ -448,6 +458,8 @@ export class PayrollExecutionService {
           where: { companyId_id: { companyId: m.companyId, id: runId } },
           data: {
             status: 'DRAFT',
+            calculatedBy: null,
+            calculatedAt: null,
             approvedBy: null,
             approvedAt: null,
           },

@@ -25,6 +25,10 @@ import { PermissionKey } from '../auth/permissions';
 import { fail } from '../common/domain';
 import { PageDto } from '../common/page.dto';
 import {
+  forbidSelfEmployeeChange,
+  forbidSelfPayChange,
+} from '../common/domain';
+import {
   EmployeeAccountsService,
   CreateEmployeeAccountDto,
 } from './employee-accounts.service';
@@ -220,6 +224,7 @@ export class EmployeesController {
     };
     await this.keepInScope(req, next);
     await this.reachPay(req, current, dto.basicSalary);
+    forbidSelfEmployeeChange(req.membership, id, dto);
     return this.service.update(req.membership.companyId, id, dto);
   }
   @Post(':id/activate') async activate(
@@ -278,6 +283,7 @@ export class EmployeesController {
     @Body() dto: SalaryDto,
   ) {
     await this.reach(req, id, 'employee.salary.manage');
+    forbidSelfPayChange(req.membership, id);
     return this.service.addSalary(req.membership.companyId, id, dto);
   }
 }
