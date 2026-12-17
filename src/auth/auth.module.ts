@@ -6,7 +6,7 @@ import { AuthController } from './auth.controller';
 import { AuthGuard } from './auth.guard';
 import { AccountTokensService } from './account-tokens.service';
 
-export { Public, Roles } from './auth.decorators';
+export { OwnPermission, Permission, Public } from './auth.decorators';
 export type { TenantRequest } from './auth.decorators';
 export { AuthGuard } from './auth.guard';
 

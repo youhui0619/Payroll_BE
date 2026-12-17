@@ -15,7 +15,7 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { Permission, TenantRequest } from '../auth/auth.decorators';
 import { PageDto } from '../common/page.dto';
 import {
   CreatePayrollDto,
@@ -31,7 +31,7 @@ import { InputPreviewResponseDto } from './input-preview.dto';
 
 @ApiBearerAuth()
 @ApiTags('payroll')
-@Roles('OWNER', 'HR', 'FINANCE')
+@Permission('payroll.view')
 @Controller()
 export class PayrollController {
   constructor(
@@ -53,6 +53,7 @@ export class PayrollController {
   ) {
     return this.inputs.preview(r.membership, id, employeeId);
   }
+  @Permission('payroll.view', 'payroll.settings.manage')
   @Get('payroll/settings')
   @ApiOkResponse({ type: PayrollSettingsResponseDto })
   @ApiOperation({
@@ -63,7 +64,7 @@ export class PayrollController {
     return this.service.settings(r.membership);
   }
   @Patch('payroll/settings')
-  @Roles('OWNER')
+  @Permission('payroll.settings.manage')
   @ApiOkResponse({ type: PayrollSettingsResponseDto })
   @ApiOperation({
     summary: 'Save payroll configuration',
@@ -74,7 +75,7 @@ export class PayrollController {
     return this.service.saveSettings(r.membership, d);
   }
   @Get('employees/:id/payroll-profile')
-  @Roles('OWNER', 'HR', 'FINANCE')
+  @Permission('payroll.profile.view')
   @ApiOperation({
     summary:
       'Read the latest recorded profile revision, including future scheduled changes',
@@ -84,7 +85,7 @@ export class PayrollController {
     return this.service.profile(r.membership, id);
   }
   @Patch('employees/:id/payroll-profile')
-  @Roles('OWNER', 'HR', 'FINANCE')
+  @Permission('payroll.profile.manage')
   @ApiOkResponse({ type: PayrollProfileResponseDto })
   @ApiOperation({
     summary: 'Append an effective-month category and participation revision',
@@ -97,7 +98,7 @@ export class PayrollController {
     return this.service.saveProfile(r.membership, id, d);
   }
   @Get('employees/:id/payroll-profile/history')
-  @Roles('OWNER', 'HR', 'FINANCE')
+  @Permission('payroll.profile.view')
   @ApiOperation({
     summary:
       'Read immutable category and participation revisions, newest first',
@@ -110,10 +111,9 @@ export class PayrollController {
   ) {
     return this.service.profileHistory(r.membership, id, q);
   }
-  @Post('payroll/runs') create(
-    @Req() r: TenantRequest,
-    @Body() d: CreatePayrollDto,
-  ) {
+  @Permission('payroll.run.prepare')
+  @Post('payroll/runs')
+  create(@Req() r: TenantRequest, @Body() d: CreatePayrollDto) {
     return this.service.create(r.membership, d);
   }
   @Get('payroll/runs') list(@Req() r: TenantRequest, @Query() q: PageDto) {

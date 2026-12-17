@@ -178,7 +178,7 @@ OWNER/HR can run leave accruals with `POST /api/v1/leave/accruals/run` and `{ "y
 
 ## Roles and permissions (in progress)
 
-Access is moving from the fixed OWNER/HR/FINANCE/EMPLOYEE roles to company-defined roles built from permissions. The design and use cases are in `docs/rbac-plan.md`. So far this adds the data model and the access rules; API checks still use the old roles until the guard and service changes land.
+Access is moving from the fixed OWNER/HR/FINANCE/EMPLOYEE roles to company-defined roles built from permissions. The design and use cases are in `docs/rbac-plan.md`. Every endpoint now checks permissions; services still use the legacy roles for their internal decisions (which employees a list shows, who approves) until those move to permissions too.
 
 - **Permissions** are fixed in code: `src/auth/permissions.ts`.
 - **Roles** (`roles`, `role_permissions`) are per company and editable. Each permission in a role has a scope: `OWN`, `DIRECT_REPORTS`, `HEADED_DEPARTMENTS`, `ASSIGNED` or `COMPANY`.
@@ -186,7 +186,24 @@ Access is moving from the fixed OWNER/HR/FINANCE/EMPLOYEE roles to company-defin
 - **Extra permissions** (`membership_permissions`) add grants to one member on top of their roles.
 - **Owner** is `company_memberships.isOwner`. Owners hold every permission.
 
-Apply the `20261216100000_add_dynamic_roles` migration to an existing database (PostgreSQL 13+), with the backend stopped:
+Endpoints declare what they need:
+
+- `@Permission(...)`: the permission company-wide. Used for every endpoint that was admin-only.
+- `@ScopedPermission(...)`: the permission at any scope; the service limits the result (applying, approval queues, decisions, payslips).
+- `@OwnPermission(...)`: the permission must cover your own record (`me` endpoints, clock in/out).
+- No decorator: login only (auth, notifications, files).
+
+Management APIs:
+
+- `GET /api/v1/permissions`: the permission catalog with each permission's allowed scopes.
+- `GET|POST /api/v1/roles`, `GET|PATCH|DELETE /api/v1/roles/:id`, `PUT /api/v1/roles/:id/permissions` (`role.manage`). A role still assigned cannot be deleted; deactivate it instead.
+- `PUT /api/v1/memberships/:id/roles` with `[{ roleId, locationIds, departmentIds }]` and `PUT /api/v1/memberships/:id/permissions` (`user.manage`). Nobody changes their own access, and only owners change an owner's.
+- `PATCH /api/v1/memberships/:id/owner` `{ isOwner }`: owners only; at least one active owner remains.
+- Non-owners can only grant permissions they hold, and company-wide unless the grant is `OWN`. They cannot issue a password reset for a member with more access than themselves.
+- `POST /api/v1/auth/login` and `GET /api/v1/auth/me` return `isOwner`, `roles`, `extraPermissions` and the effective `permissions`. The legacy `roles` string list is gone.
+- New employee logins (invitation or `POST /employees/:id/account`) get the roles marked `defaultForNewUsers`.
+
+Apply the `20261216100000_add_dynamic_roles` migration to an existing database (PostgreSQL 13+), with the backend stopped. Deploy this code only after the migration: without it, existing users have no roles and only owners can use the API.
 
 ```powershell
 npx prisma migrate deploy

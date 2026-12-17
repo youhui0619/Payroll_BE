@@ -12,7 +12,7 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { Permission, TenantRequest } from '../auth/auth.decorators';
 import {
   CalculatePayrollDto,
   PayrollExecutionResponseDto,
@@ -24,7 +24,7 @@ import { PayrollExecutionService } from './payroll-execution.service';
 
 @ApiBearerAuth()
 @ApiTags('payroll-execution')
-@Roles('OWNER', 'HR', 'FINANCE')
+@Permission('payroll.run.prepare')
 @Controller('payroll/runs')
 export class PayrollExecutionController {
   constructor(private service: PayrollExecutionService) {}
@@ -44,6 +44,7 @@ export class PayrollExecutionController {
     return this.service.calculate(r.membership, id, d);
   }
 
+  @Permission('payroll.run.approve')
   @Post(':id/reopen')
   @ApiCreatedResponse({ type: PayrollLifecycleResponseDto })
   @ApiOperation({
@@ -59,6 +60,7 @@ export class PayrollExecutionController {
     return this.service.reopen(r.membership, id, d);
   }
 
+  @Permission('payroll.run.approve')
   @Post(':id/approve')
   @ApiCreatedResponse({ type: PayrollLifecycleResponseDto })
   @ApiOperation({ summary: 'Approve a calculated payroll run' })
@@ -66,6 +68,7 @@ export class PayrollExecutionController {
     return this.service.approve(r.membership, id);
   }
 
+  @Permission('payroll.run.publish')
   @Post(':id/publish')
   @ApiCreatedResponse({ type: PayrollLifecycleResponseDto })
   @ApiOperation({ summary: 'Publish payslips for an approved payroll run' })
@@ -73,6 +76,7 @@ export class PayrollExecutionController {
     return this.service.publish(r.membership, id);
   }
 
+  @Permission('payroll.run.pay')
   @Post(':id/pay')
   @ApiCreatedResponse({ type: PayrollLifecycleResponseDto })
   @ApiOperation({

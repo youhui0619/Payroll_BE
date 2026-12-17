@@ -1,7 +1,7 @@
 import { Controller, Get, Query, Req, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { Permission, TenantRequest } from '../auth/auth.decorators';
 import { DateRangeDto } from '../workforce/workforce.dto';
 import {
   DashboardQueryDto,
@@ -12,7 +12,7 @@ import { ReportsService } from './reports.service';
 
 @ApiBearerAuth()
 @ApiTags('reports')
-@Roles('OWNER', 'HR', 'FINANCE')
+@Permission('report.view')
 @Controller()
 export class ReportsController {
   constructor(private service: ReportsService) {}
@@ -22,7 +22,7 @@ export class ReportsController {
   ) {
     return this.service.dashboard(r.membership, q);
   }
-  @Get('reports/attendance.csv') @Roles('OWNER', 'HR') async attendance(
+  @Get('reports/attendance.csv') async attendance(
     @Req() r: TenantRequest,
     @Query() q: DateRangeDto,
     @Res() res: Response,

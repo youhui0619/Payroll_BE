@@ -12,7 +12,7 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { Permission, TenantRequest } from '../auth/auth.decorators';
 import {
   CalculationPreviewDto,
   CalculationPreviewResponseDto,
@@ -21,7 +21,7 @@ import { CalculationPreviewService } from './calculation-preview.service';
 
 @ApiBearerAuth()
 @ApiTags('payroll')
-@Roles('OWNER', 'HR', 'FINANCE')
+@Permission('payroll.run.prepare')
 @Controller('payroll/runs/:id/employees/:employeeId/calculation-preview')
 export class CalculationPreviewController {
   constructor(private service: CalculationPreviewService) {}

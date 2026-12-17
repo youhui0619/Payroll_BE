@@ -1,11 +1,12 @@
 import { Global, Injectable, Module } from '@nestjs/common';
-import { Membership, Prisma } from '@prisma/client';
+import { Membership, PermissionScope, Prisma } from '@prisma/client';
 import { Database } from '../database.module';
 import {
   Actor,
   coverage,
   Coverage,
   coverageWhere,
+  Grant,
   hasPermission,
   needsDepartments,
   validGrants,
@@ -13,6 +14,104 @@ import {
 import { PermissionKey } from './permissions';
 
 type Client = Database | Prisma.TransactionClient;
+
+const coverageSelect = {
+  locations: { select: { locationId: true } },
+  departments: { select: { departmentId: true } },
+} as const;
+
+/** Selects a member's role assignments and extra permissions. */
+export const accessSelect = {
+  isOwner: true,
+  roleAssignments: {
+    select: {
+      id: true,
+      role: {
+        select: {
+          id: true,
+          key: true,
+          name: true,
+          active: true,
+          permissions: { select: { permission: true, scope: true } },
+        },
+      },
+      ...coverageSelect,
+    },
+    orderBy: { createdAt: 'asc' },
+  },
+  extraPermissions: {
+    select: { id: true, permission: true, scope: true, ...coverageSelect },
+    orderBy: { permission: 'asc' },
+  },
+} satisfies Prisma.MembershipSelect;
+
+type AccessRow = Prisma.MembershipGetPayload<{ select: typeof accessSelect }>;
+
+const unit = (row: {
+  locations: { locationId: string }[];
+  departments: { departmentId: string }[];
+}) => ({
+  locationIds: row.locations.map((location) => location.locationId),
+  departmentIds: row.departments.map((department) => department.departmentId),
+});
+
+/** What a member may do, as returned by the API. */
+export type AccessSummary = {
+  isOwner: boolean;
+  roles: {
+    assignmentId: string;
+    roleId: string;
+    key: string;
+    name: string;
+    active: boolean;
+    locationIds: string[];
+    departmentIds: string[];
+  }[];
+  extraPermissions: {
+    permission: string;
+    scope: PermissionScope;
+    locationIds: string[];
+    departmentIds: string[];
+  }[];
+  /** Effective grants from active roles and extra permissions. */
+  permissions: Grant[];
+};
+
+/** Effective grants from active roles and extra permissions. */
+export function grantsOf(row: AccessRow): Grant[] {
+  return validGrants([
+    ...row.roleAssignments
+      .filter((assignment) => assignment.role.active)
+      .flatMap((assignment) =>
+        assignment.role.permissions.map((grant) => ({
+          ...grant,
+          ...unit(assignment),
+        })),
+      ),
+    ...row.extraPermissions.map((grant) => ({ ...grant, ...unit(grant) })),
+  ]);
+}
+
+/** API view of a member's access. */
+export function summarize(row: AccessRow): AccessSummary {
+  return {
+    isOwner: row.isOwner,
+    roles: row.roleAssignments.map((assignment) => ({
+      assignmentId: assignment.id,
+      roleId: assignment.role.id,
+      key: assignment.role.key,
+      name: assignment.role.name,
+      active: assignment.role.active,
+      ...unit(assignment),
+    })),
+    extraPermissions: row.extraPermissions.map((grant) => ({
+      permission: grant.permission,
+      scope: grant.scope,
+      ...unit(grant),
+    })),
+    permissions: grantsOf(row),
+  };
+}
 
 /**
  * Loads what a member may do and answers permission questions. Code asks
@@ -22,59 +121,35 @@ type Client = Database | Prisma.TransactionClient;
 export class AccessService {
   constructor(private db: Database) {}
 
+  private async load(membershipId: string, client: Client) {
+    return client.membership.findUniqueOrThrow({
+      where: { id: membershipId },
+      select: accessSelect,
+    });
+  }
+
   /** Builds the actor from the member's active roles and extra grants. */
   async actor(
     membership: Membership,
     client: Client = this.db,
   ): Promise<Actor> {
-    const [assignments, extras] = await Promise.all([
-      client.membershipRole.findMany({
-        where: { membershipId: membership.id, role: { active: true } },
-        select: {
-          role: {
-            select: {
-              permissions: { select: { permission: true, scope: true } },
-            },
-          },
-          locations: { select: { locationId: true } },
-          departments: { select: { departmentId: true } },
-        },
-      }),
-      client.membershipPermission.findMany({
-        where: { membershipId: membership.id },
-        select: {
-          permission: true,
-          scope: true,
-          locations: { select: { locationId: true } },
-          departments: { select: { departmentId: true } },
-        },
-      }),
-    ]);
-    const unit = (row: {
-      locations: { locationId: string }[];
-      departments: { departmentId: string }[];
-    }) => ({
-      locationIds: row.locations.map((location) => location.locationId),
-      departmentIds: row.departments.map(
-        (department) => department.departmentId,
-      ),
-    });
+    const row = await this.load(membership.id, client);
     return {
       membershipId: membership.id,
       companyId: membership.companyId,
       userId: membership.userId,
       employeeId: membership.employeeId,
-      isOwner: membership.isOwner,
-      grants: validGrants([
-        ...assignments.flatMap((assignment) =>
-          assignment.role.permissions.map((grant) => ({
-            ...grant,
-            ...unit(assignment),
-          })),
-        ),
-        ...extras.map((grant) => ({ ...grant, ...unit(grant) })),
-      ]),
+      isOwner: row.isOwner,
+      grants: grantsOf(row),
     };
+  }
+
+  /** API view of a member's roles, extra permissions and effective grants. */
+  async summary(
+    membershipId: string,
+    client: Client = this.db,
+  ): Promise<AccessSummary> {
+    return summarize(await this.load(membershipId, client));
   }
 
   /** Holds the permission at any scope. */
@@ -125,6 +200,13 @@ export class AccessService {
     const scope = await this.coverage(actor, permission, client);
     if (scope.kind === 'all') return true;
     if (scope.kind === 'none') return false;
+    // An OWN grant for this employee answers without a query.
+    if (
+      scope.rules.some(
+        (rule) => rule.kind === 'employee' && rule.employeeId === employeeId,
+      )
+    )
+      return true;
     return (
       (await client.employee.count({
         where: {

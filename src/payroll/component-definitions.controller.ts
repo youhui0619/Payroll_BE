@@ -6,7 +6,7 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { Permission, TenantRequest } from '../auth/auth.decorators';
 import { PageDto } from '../common/page.dto';
 import {
   ComponentDefinitionDto,
@@ -18,12 +18,12 @@ import { ComponentDefinitionsService } from './component-definitions.service';
 
 @ApiBearerAuth()
 @ApiTags('payroll-components')
-@Roles('OWNER', 'HR', 'FINANCE')
+@Permission('payroll.view')
 @Controller('payroll/component-definitions')
 export class ComponentDefinitionsController {
   constructor(private service: ComponentDefinitionsService) {}
   @Post()
-  @Roles('OWNER')
+  @Permission('payroll.settings.manage')
   @ApiCreatedResponse({ type: ComponentResponseDto })
   @ApiOperation({
     summary:

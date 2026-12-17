@@ -12,7 +12,7 @@ import {
   ApiOperation,
   ApiExcludeController,
 } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { Permission, TenantRequest } from '../auth/auth.decorators';
 import {
   ClaimAllocationReasonDto,
   ClaimAllocationDto,
@@ -22,7 +22,7 @@ import { ClaimAllocationService } from './claim-allocation.service';
 
 @ApiBearerAuth()
 @ApiExcludeController()
-@Roles('OWNER', 'HR', 'FINANCE')
+@Permission('payroll.run.prepare')
 @Controller('payroll/runs/:runId/claims/:claimId')
 export class ClaimAllocationController {
   constructor(private service: ClaimAllocationService) {}

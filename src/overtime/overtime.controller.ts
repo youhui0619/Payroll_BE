@@ -10,7 +10,11 @@ import {
   Req,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { TenantRequest } from '../auth/auth.decorators';
+import {
+  ScopedPermission,
+  OwnPermission,
+  TenantRequest,
+} from '../auth/auth.decorators';
 import { DecisionDto } from '../common/domain';
 import {
   OvertimeDto,
@@ -25,26 +29,31 @@ import { OvertimeService } from './overtime.service';
 export class OvertimeController {
   constructor(private service: OvertimeService) {}
 
+  @OwnPermission('overtime.view')
   @Get('me')
   own(@Req() r: TenantRequest, @Query() q: OvertimeQueryDto) {
     return this.service.list(r.membership, q, 'own');
   }
 
+  @ScopedPermission('overtime.approve')
   @Get('pending')
   pending(@Req() r: TenantRequest, @Query() q: OvertimeQueryDto) {
     return this.service.list(r.membership, q, 'pending');
   }
 
+  @ScopedPermission('overtime.view')
   @Get()
   all(@Req() r: TenantRequest, @Query() q: OvertimeQueryDto) {
     return this.service.list(r.membership, q, 'all');
   }
 
+  @ScopedPermission('overtime.apply', 'overtime.apply_on_behalf')
   @Post()
   create(@Req() r: TenantRequest, @Body() d: OvertimeDto) {
     return this.service.create(r.membership, d);
   }
 
+  @ScopedPermission('overtime.view', 'overtime.approve')
   @Get(':id')
   @ApiOperation({
     summary: 'Read an overtime request and supporting documents.',
@@ -53,6 +62,7 @@ export class OvertimeController {
     return this.service.detail(r.membership, id);
   }
 
+  @ScopedPermission('overtime.apply', 'overtime.apply_on_behalf')
   @Patch(':id')
   edit(
     @Req() r: TenantRequest,
@@ -62,11 +72,13 @@ export class OvertimeController {
     return this.service.edit(r.membership, id, d);
   }
 
+  @ScopedPermission('overtime.apply', 'overtime.apply_on_behalf')
   @Post(':id/submit')
   submit(@Req() r: TenantRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.submit(r.membership, id);
   }
 
+  @ScopedPermission('overtime.approve')
   @Post(':id/decision')
   decide(
     @Req() r: TenantRequest,
@@ -76,6 +88,7 @@ export class OvertimeController {
     return this.service.decide(r.membership, id, d);
   }
 
+  @ScopedPermission('overtime.apply', 'overtime.apply_on_behalf')
   @Post(':id/cancel')
   cancel(@Req() r: TenantRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.cancel(r.membership, id);

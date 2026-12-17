@@ -162,6 +162,14 @@ Modules: leave, claim, overtime, attendance adjustment, commission, payroll run.
 
 ## 5. Implementation order
 
+Progress (2026-12-18): steps 1, 2, 3 and 6 are done on `feat/dynamic-rbac`. Steps 4 and 5 are next.
+
+Notes from step 3:
+- Endpoints use `@Permission` (company-wide) where they were admin-only, so a narrower grant cannot reach a service that does not yet filter by scope. Step 4 moves each endpoint to `@ScopedPermission` as its service learns to filter. Endpoints that had no role guard (applying, approval queues, decisions, payslips) already use `@ScopedPermission`, because their services limit results to the caller's own records and reports.
+- Creating a draft statutory rule set now needs `statutory.manage` (owner-only by default); HR could create drafts before.
+- A non-owner may only issue a password reset for a member whose access they could grant themselves.
+
+
 1. Permission catalog and `AccessService`, with unit tests per scope type.
 2. Schema, migration and backfill, seed defaults, README setup steps.
 3. `@Permission` guard; replace all 133 `@Roles`.

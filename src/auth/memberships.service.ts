@@ -1,5 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { Membership } from '@prisma/client';
+import {
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { Membership, Prisma } from '@prisma/client';
 import { Database } from '../database.module';
 import { hashPassword } from './password';
 import { audit, fail } from '../common/domain';
@@ -11,34 +15,54 @@ import {
 import {
   CreateMemberDto,
   MembershipQueryDto,
+  SetOwnerDto,
   UpdateMemberDto,
 } from './memberships.dto';
-import { membershipSelection } from './memberships.selection';
+import { membershipSelection, membershipView } from './memberships.selection';
+import { Actor } from './access';
+import {
+  MemberPermissionDto,
+  RoleAssignmentDto,
+  SetMemberPermissionsDto,
+  SetMemberRolesDto,
+} from './access.dto';
+import {
+  assertCoverageExists,
+  assertGrantable,
+  assignDefaultRoles,
+  replaceExtraPermissions,
+  replaceRoleAssignments,
+  sameCoverage,
+} from './grants';
 
+type Tx = Prisma.TransactionClient;
+type Target = Prisma.MembershipGetPayload<{
+  select: typeof membershipSelection;
+}>;
+
+const serializable = { isolationLevel: 'Serializable' as const };
+
+/**
+ * Company members (logins) and their access: owner flag, role assignments
+ * limited to branches/departments, and extra permissions.
+ */
 @Injectable()
 export class MembershipsService {
   constructor(private db: Database) {}
+
   async list(m: Membership, q: MembershipQueryDto) {
     const search = q.search?.trim();
-    const baseWhere = {
+    const baseWhere: Prisma.MembershipWhereInput = {
       companyId: m.companyId,
-      ...(q.role ? { roles: { has: q.role } } : {}),
+      ...(q.roleId ? { roleAssignments: { some: { roleId: q.roleId } } } : {}),
+      ...(q.isOwner !== undefined ? { isOwner: q.isOwner } : {}),
       ...(search
         ? {
             OR: [
               { id: search },
+              { user: { email: { contains: search, mode: 'insensitive' } } },
               {
-                user: {
-                  email: { contains: search, mode: 'insensitive' as const },
-                },
-              },
-              {
-                user: {
-                  fullName: {
-                    contains: search,
-                    mode: 'insensitive' as const,
-                  },
-                },
+                user: { fullName: { contains: search, mode: 'insensitive' } },
               },
             ],
           }
@@ -48,7 +72,7 @@ export class MembershipsService {
       ...baseWhere,
       ...(q.active !== undefined ? { active: q.active } : {}),
     };
-    const [data, total] = await this.db.$transaction([
+    const [rows, total] = await this.db.$transaction([
       this.db.membership.findMany({
         where,
         select: membershipSelection,
@@ -65,105 +89,307 @@ export class MembershipsService {
         }),
       ),
     );
-    return paginated(data, total, q, {
+    return paginated(rows.map(membershipView), total, q, {
       summary: {
         statusCounts: makeStatusCounts(ACTIVE_STATUS_VALUES, statusCountValues),
       },
     });
   }
+
   async get(m: Membership, id: string) {
-    const data = await this.db.membership.findFirst({
-      where: { id, companyId: m.companyId },
-      select: membershipSelection,
-    });
-    if (!data) throw new NotFoundException();
-    return { data };
+    return { data: membershipView(await this.find(this.db, m, id)) };
   }
-  async create(m: Membership, d: CreateMemberDto) {
+
+  async create(m: Membership, actor: Actor, d: CreateMemberDto) {
     const passwordHash = await hashPassword(d.password);
-    return this.db.$transaction(
-      async (tx) => {
-        if (d.employeeId) {
-          const employee = await tx.employee.findFirst({
-            where: { companyId: m.companyId, id: d.employeeId, active: true },
-          });
-          if (!employee)
-            throw new NotFoundException('Active employee not found.');
-        }
-        const existing = await tx.user.findUnique({
-          where: { email: d.email },
+    return this.db.$transaction(async (tx) => {
+      if (d.employeeId) {
+        const employee = await tx.employee.findFirst({
+          where: { companyId: m.companyId, id: d.employeeId, active: true },
         });
-        if (existing)
+        if (!employee)
+          throw new NotFoundException('Active employee not found.');
+      }
+      const existing = await tx.user.findUnique({
+        where: { email: d.email },
+      });
+      if (existing)
+        fail(
+          'ACCOUNT_EXISTS',
+          'This email is already registered. Existing accounts cannot be attached through this endpoint.',
+          409,
+        );
+      const user = await tx.user.create({
+        data: { email: d.email, fullName: d.fullName, passwordHash },
+      });
+      const membership = await tx.membership.create({
+        data: {
+          companyId: m.companyId,
+          userId: user.id,
+          employeeId: d.employeeId,
+          // Legacy column, kept until the cleanup migration removes it.
+          roles: d.employeeId ? ['EMPLOYEE'] : [],
+        },
+        select: { id: true },
+      });
+      if (d.roles === undefined)
+        await assignDefaultRoles(tx, m.companyId, membership.id, m.userId);
+      else await this.writeRoles(tx, m, actor, membership.id, [], d.roles);
+      if (d.permissions?.length)
+        await this.writePermissions(
+          tx,
+          m,
+          actor,
+          membership.id,
+          [],
+          d.permissions,
+        );
+      await audit(tx, m, 'MEMBERSHIP_CREATED', membership.id);
+      return {
+        data: membershipView(await this.find(tx, m, membership.id)),
+      };
+    }, serializable);
+  }
+
+  /** Name and active flag. Roles, extra permissions and owner use their own endpoints. */
+  async update(m: Membership, actor: Actor, id: string, d: UpdateMemberDto) {
+    return this.db.$transaction(async (tx) => {
+      const row = await this.find(tx, m, id);
+      if (row.isOwner && !actor.isOwner)
+        throw new ForbiddenException('Only an owner can change an owner.');
+      if (d.active === false && row.active) {
+        if (row.userId === m.userId)
           fail(
-            'ACCOUNT_EXISTS',
-            'This email is already registered. Existing accounts cannot be attached through this endpoint.',
+            'SELF_ACCESS_REMOVAL',
+            'Another administrator must deactivate your access.',
             409,
           );
-        const user = await tx.user.create({
-          data: { email: d.email, fullName: d.fullName, passwordHash },
+        if (row.isOwner) await this.assertAnotherOwner(tx, m, id);
+      }
+      if (d.fullName !== undefined)
+        await tx.user.update({
+          where: { id: row.userId },
+          data: { fullName: d.fullName },
         });
-        const data = await tx.membership.create({
-          data: {
-            companyId: m.companyId,
-            userId: user.id,
-            employeeId: d.employeeId,
-            roles: d.roles,
-          },
-          select: membershipSelection,
+      if (d.active !== undefined)
+        await tx.membership.update({
+          where: { id },
+          data: { active: d.active },
         });
-        await audit(tx, m, 'MEMBERSHIP_CREATED', data.id);
-        return { data };
-      },
-      { isolationLevel: 'Serializable' },
-    );
+      await audit(tx, m, 'MEMBERSHIP_UPDATED', id, {
+        ...(d.active !== undefined ? { active: d.active } : {}),
+        ...(d.fullName !== undefined ? { fullName: true } : {}),
+      });
+      return { data: membershipView(await this.find(tx, m, id)) };
+    }, serializable);
   }
-  async update(m: Membership, id: string, d: UpdateMemberDto) {
-    return this.db.$transaction(
-      async (tx) => {
-        const row = await tx.membership.findFirst({
-          where: { id, companyId: m.companyId },
-        });
-        if (!row) throw new NotFoundException();
-        if (
-          row.userId === m.userId &&
-          (!d.active || !d.roles.includes('OWNER'))
-        )
+
+  async setRoles(
+    m: Membership,
+    actor: Actor,
+    id: string,
+    d: SetMemberRolesDto,
+  ) {
+    return this.db.$transaction(async (tx) => {
+      const row = await this.findForAccessChange(tx, m, actor, id);
+      await this.writeRoles(tx, m, actor, id, row.roleAssignments, d.roles);
+      await audit(tx, m, 'MEMBERSHIP_ROLES_UPDATED', id, {
+        before: row.roleAssignments.map((a) => a.role.id),
+        after: d.roles.map((a) => a.roleId),
+      });
+      return { data: membershipView(await this.find(tx, m, id)) };
+    }, serializable);
+  }
+
+  async setPermissions(
+    m: Membership,
+    actor: Actor,
+    id: string,
+    d: SetMemberPermissionsDto,
+  ) {
+    return this.db.$transaction(async (tx) => {
+      const row = await this.findForAccessChange(tx, m, actor, id);
+      await this.writePermissions(
+        tx,
+        m,
+        actor,
+        id,
+        row.extraPermissions.map((grant) => ({
+          permission: grant.permission,
+          scope: grant.scope,
+          locationIds: grant.locations.map((l) => l.locationId),
+          departmentIds: grant.departments.map((dep) => dep.departmentId),
+        })),
+        d.permissions,
+      );
+      await audit(tx, m, 'MEMBERSHIP_PERMISSIONS_UPDATED', id, {
+        before: row.extraPermissions.map((g) => `${g.permission}@${g.scope}`),
+        after: d.permissions.map((g) => `${g.permission}@${g.scope}`),
+      });
+      return { data: membershipView(await this.find(tx, m, id)) };
+    }, serializable);
+  }
+
+  /** Grants or removes owner. Only owners may do this; at least one active owner remains. */
+  async setOwner(m: Membership, actor: Actor, id: string, d: SetOwnerDto) {
+    if (!actor.isOwner)
+      throw new ForbiddenException('Only an owner can change owners.');
+    return this.db.$transaction(async (tx) => {
+      const row = await this.find(tx, m, id);
+      if (!d.isOwner && row.isOwner) {
+        if (row.userId === m.userId)
           fail(
             'SELF_ACCESS_REMOVAL',
             'Another owner must remove your owner access.',
             409,
           );
-        if (
-          row.active &&
-          row.roles.includes('OWNER') &&
-          (!d.active || !d.roles.includes('OWNER'))
-        ) {
-          const others = await tx.membership.count({
-            where: {
-              companyId: m.companyId,
-              id: { not: id },
-              active: true,
-              roles: { has: 'OWNER' },
-              user: { active: true },
-            },
-          });
-          if (!others)
-            fail('LAST_OWNER', 'Keep at least one active owner.', 409);
-        }
-        if (d.fullName !== undefined)
-          await tx.user.update({
-            where: { id: row.userId },
-            data: { fullName: d.fullName },
-          });
-        const data = await tx.membership.update({
-          where: { id },
-          data: { active: d.active, roles: d.roles },
-          select: membershipSelection,
-        });
-        await audit(tx, m, 'MEMBERSHIP_ACCESS_UPDATED', id);
-        return { data };
+        if (row.active) await this.assertAnotherOwner(tx, m, id);
+      }
+      const legacy = await tx.membership.findUniqueOrThrow({
+        where: { id },
+        select: { roles: true },
+      });
+      await tx.membership.update({
+        where: { id },
+        data: {
+          isOwner: d.isOwner,
+          // Legacy column, kept in step until the cleanup migration removes it.
+          roles: d.isOwner
+            ? [...new Set([...legacy.roles, 'OWNER' as const])]
+            : legacy.roles.filter((role) => role !== 'OWNER'),
+        },
+      });
+      await audit(tx, m, d.isOwner ? 'OWNER_GRANTED' : 'OWNER_REMOVED', id);
+      return { data: membershipView(await this.find(tx, m, id)) };
+    }, serializable);
+  }
+
+  private async find(tx: Tx | Database, m: Membership, id: string) {
+    const row = await tx.membership.findFirst({
+      where: { id, companyId: m.companyId },
+      select: membershipSelection,
+    });
+    if (!row) throw new NotFoundException();
+    return row;
+  }
+
+  /** Nobody changes their own access, and only owners change an owner's. */
+  private async findForAccessChange(
+    tx: Tx,
+    m: Membership,
+    actor: Actor,
+    id: string,
+  ): Promise<Target> {
+    const row = await this.find(tx, m, id);
+    if (row.userId === m.userId)
+      fail(
+        'SELF_ACCESS_CHANGE',
+        'Another administrator must change your roles and permissions.',
+        409,
+      );
+    if (row.isOwner && !actor.isOwner)
+      throw new ForbiddenException('Only an owner can change an owner.');
+    return row;
+  }
+
+  private async assertAnotherOwner(tx: Tx, m: Membership, id: string) {
+    const others = await tx.membership.count({
+      where: {
+        companyId: m.companyId,
+        id: { not: id },
+        active: true,
+        isOwner: true,
+        user: { active: true },
       },
-      { isolationLevel: 'Serializable' },
+    });
+    if (!others) fail('LAST_OWNER', 'Keep at least one active owner.', 409);
+  }
+
+  /**
+   * Validates and replaces role assignments. Only new or changed assignments
+   * are checked against what the actor may grant, so an unchanged role the
+   * actor could not grant can stay.
+   */
+  private async writeRoles(
+    tx: Tx,
+    m: Membership,
+    actor: Actor,
+    membershipId: string,
+    current: Target['roleAssignments'],
+    next: RoleAssignmentDto[],
+  ) {
+    const roleIds = next.map((a) => a.roleId);
+    if (new Set(roleIds).size !== roleIds.length)
+      fail('DUPLICATE_ROLE', 'A role is listed more than once.');
+    const roles = await tx.role.findMany({
+      where: { companyId: m.companyId, id: { in: roleIds } },
+      select: {
+        id: true,
+        active: true,
+        permissions: { select: { permission: true, scope: true } },
+      },
+    });
+    if (roles.length !== roleIds.length)
+      fail('INVALID_ROLE', 'A selected role was not found.');
+    const byId = new Map(roles.map((role) => [role.id, role]));
+    const changed = next.filter(
+      (a) =>
+        !current.some(
+          (c) =>
+            c.role.id === a.roleId &&
+            sameCoverage(
+              {
+                locationIds: c.locations.map((l) => l.locationId),
+                departmentIds: c.departments.map((dep) => dep.departmentId),
+              },
+              a,
+            ),
+        ),
+    );
+    for (const assignment of changed) {
+      const role = byId.get(assignment.roleId)!;
+      if (!role.active)
+        fail('ROLE_INACTIVE', 'An inactive role cannot be assigned.');
+      assertGrantable(actor, role.permissions);
+    }
+    await assertCoverageExists(tx, m.companyId, changed);
+    await replaceRoleAssignments(tx, m.companyId, membershipId, m.userId, next);
+  }
+
+  /** Validates and replaces extra permissions; only new or changed grants are checked. */
+  private async writePermissions(
+    tx: Tx,
+    m: Membership,
+    actor: Actor,
+    membershipId: string,
+    current: {
+      permission: string;
+      scope: string;
+      locationIds: string[];
+      departmentIds: string[];
+    }[],
+    next: MemberPermissionDto[],
+  ) {
+    const keys = next.map((g) => g.permission);
+    if (new Set(keys).size !== keys.length)
+      fail('DUPLICATE_PERMISSION', 'A permission is listed more than once.');
+    const changed = next.filter(
+      (g) =>
+        !current.some(
+          (c) =>
+            c.permission === g.permission &&
+            c.scope === g.scope &&
+            sameCoverage(c, g),
+        ),
+    );
+    assertGrantable(actor, changed);
+    await assertCoverageExists(tx, m.companyId, changed);
+    await replaceExtraPermissions(
+      tx,
+      m.companyId,
+      membershipId,
+      m.userId,
+      next,
     );
   }
 }

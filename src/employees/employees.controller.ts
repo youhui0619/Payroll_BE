@@ -12,7 +12,11 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import {
+  Permission,
+  OwnPermission,
+  TenantRequest,
+} from '../auth/auth.decorators';
 import { PageDto } from '../common/page.dto';
 import {
   EmployeeAccountsService,
@@ -34,7 +38,7 @@ import { AttendanceService } from '../attendance/attendance.service';
 
 @ApiBearerAuth()
 @ApiTags('employees')
-@Roles('OWNER', 'HR')
+@Permission('employee.manage')
 @Controller('employees')
 export class EmployeesController {
   constructor(
@@ -43,29 +47,38 @@ export class EmployeesController {
     private accountTokens: AccountTokensService,
     private attendance: AttendanceService,
   ) {}
-  @Get('me') @Roles('OWNER', 'HR', 'FINANCE', 'EMPLOYEE') me(
-    @Req() req: TenantRequest,
-  ) {
+  @Get('me') @OwnPermission('employee.view') me(@Req() req: TenantRequest) {
     return this.accounts.me(req.membership.companyId, req.membership.id);
   }
-  @Post(':id/account') createAccount(
+  @Permission('employee.account.manage')
+  @Post(':id/account')
+  createAccount(
     @Req() req: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CreateEmployeeAccountDto,
   ) {
-    return this.accounts.create(req.membership.companyId, id, dto);
+    return this.accounts.create(
+      req.membership.companyId,
+      id,
+      dto,
+      req.membership.userId,
+    );
   }
-  @Post(':id/account/invite') inviteAccount(
+  @Permission('employee.account.manage')
+  @Post(':id/account/invite')
+  inviteAccount(
     @Req() req: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: InviteEmployeeAccountDto,
   ) {
     return this.accountTokens.invite(req.membership, id, dto);
   }
-  @Get() list(@Req() req: TenantRequest, @Query() q: EmployeeQueryDto) {
+  @Permission('employee.view')
+  @Get()
+  list(@Req() req: TenantRequest, @Query() q: EmployeeQueryDto) {
     return this.service.list(req.membership.companyId, q);
   }
-  @Get('export.csv') @Roles('OWNER', 'HR', 'FINANCE') export(
+  @Get('export.csv') @Permission('employee.export') export(
     @Req() req: TenantRequest,
     @Query() q: EmployeeQueryDto,
     @Res() res: Response,
@@ -76,32 +89,33 @@ export class EmployeesController {
         res.type('text/csv').attachment('employees.csv').send(content),
       );
   }
-  @Get('managers') managers(@Req() req: TenantRequest, @Query() q: PageDto) {
+  @Permission('employee.view', 'employee.manage')
+  @Get('managers')
+  managers(@Req() req: TenantRequest, @Query() q: PageDto) {
     return this.service.managers(req.membership.companyId, q);
   }
-  @Post('import/preview') importPreview(
-    @Req() req: TenantRequest,
-    @Body() dto: EmployeeImportDto,
-  ) {
+  @Permission('employee.import')
+  @Post('import/preview')
+  importPreview(@Req() req: TenantRequest, @Body() dto: EmployeeImportDto) {
     return this.service.importPreview(req.membership.companyId, dto);
   }
-  @Post('import/commit') importCommit(
-    @Req() req: TenantRequest,
-    @Body() dto: EmployeeImportDto,
-  ) {
+  @Permission('employee.import')
+  @Post('import/commit')
+  importCommit(@Req() req: TenantRequest, @Body() dto: EmployeeImportDto) {
     return this.service.importCommit(req.membership, dto);
   }
-  @Get(':id/calendar') calendar(
+  @Permission('employee.view', 'attendance.view')
+  @Get(':id/calendar')
+  calendar(
     @Req() req: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Query() q: AttendanceCalendarQueryDto,
   ) {
     return this.attendance.employeeCalendar(req.membership, id, q);
   }
-  @Get(':id') get(
-    @Req() req: TenantRequest,
-    @Param('id', ParseUUIDPipe) id: string,
-  ) {
+  @Permission('employee.view')
+  @Get(':id')
+  get(@Req() req: TenantRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.get(req.membership.companyId, id);
   }
   @Post() create(@Req() req: TenantRequest, @Body() dto: CreateEmployeeDto) {
@@ -149,14 +163,14 @@ export class EmployeesController {
   ) {
     return this.service.lifecycle(req.membership, id, 'ARCHIVE', dto);
   }
-  @Get(':id/salaries') @Roles('OWNER', 'HR', 'FINANCE') salaries(
+  @Get(':id/salaries') @Permission('employee.salary.view') salaries(
     @Req() req: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Query() q: PageDto,
   ) {
     return this.service.salaries(req.membership.companyId, id, q);
   }
-  @Post(':id/salaries') @Roles('OWNER', 'HR') addSalary(
+  @Post(':id/salaries') @Permission('employee.salary.manage') addSalary(
     @Req() req: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: SalaryDto,

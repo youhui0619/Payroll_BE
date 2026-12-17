@@ -1,37 +1,44 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
-  ArrayNotEmpty,
-  ArrayUnique,
+  ArrayMaxSize,
   IsArray,
   IsBoolean,
   IsEmail,
-  IsEnum,
   IsOptional,
   IsString,
   IsUUID,
   MaxLength,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
-import { Transform } from 'class-transformer';
-import { LegacyRole as Role } from '@prisma/client';
+import { Transform, Type } from 'class-transformer';
 import { PageDto } from '../common/page.dto';
 import { emptyStringAsUndefined } from '../common/transformers';
+import { MemberPermissionDto, RoleAssignmentDto } from './access.dto';
+
+const booleanQuery = ({ value }: { value: unknown }) => {
+  if (value === '') return undefined;
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  return value;
+};
 
 export class MembershipQueryDto extends PageDto {
-  @ApiPropertyOptional({ enum: Role })
+  @ApiPropertyOptional({ description: 'Only members holding this role.' })
   @IsOptional()
   @Transform(emptyStringAsUndefined)
-  @IsEnum(Role)
-  role?: Role;
+  @IsUUID()
+  roleId?: string;
+
+  @ApiPropertyOptional({ description: 'Only owners, or only non-owners.' })
+  @IsOptional()
+  @Transform(booleanQuery)
+  @IsBoolean()
+  isOwner?: boolean;
 
   @ApiPropertyOptional({ description: 'Filter by active or inactive access.' })
   @IsOptional()
-  @Transform(({ value }) => {
-    if (value === '') return undefined;
-    if (value === true || value === 'true') return true;
-    if (value === false || value === 'false') return false;
-    return value;
-  })
+  @Transform(booleanQuery)
   @IsBoolean()
   active?: boolean;
 }
@@ -55,18 +62,34 @@ export class CreateMemberDto {
   @MinLength(8)
   @MaxLength(128)
   password: string;
-  @ApiProperty({ enum: Role, isArray: true })
-  @IsArray()
-  @ArrayNotEmpty()
-  @ArrayUnique()
-  @IsEnum(Role, { each: true })
-  roles: Role[];
   @ApiPropertyOptional()
   @IsOptional()
   @Transform(emptyStringAsUndefined)
   @IsUUID()
   employeeId?: string;
+  @ApiPropertyOptional({
+    type: [RoleAssignmentDto],
+    description:
+      "Roles to assign. When omitted, the company's default roles are assigned.",
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => RoleAssignmentDto)
+  roles?: RoleAssignmentDto[];
+  @ApiPropertyOptional({
+    type: [MemberPermissionDto],
+    description: 'Extra permissions on top of the roles.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => MemberPermissionDto)
+  permissions?: MemberPermissionDto[];
 }
+
 export class UpdateMemberDto {
   @ApiPropertyOptional()
   @IsOptional()
@@ -74,11 +97,12 @@ export class UpdateMemberDto {
   @IsString()
   @MaxLength(200)
   fullName?: string;
-  @ApiProperty({ enum: Role, isArray: true })
-  @IsArray()
-  @ArrayNotEmpty()
-  @ArrayUnique()
-  @IsEnum(Role, { each: true })
-  roles: Role[];
-  @ApiProperty() @IsBoolean() active: boolean;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  active?: boolean;
+}
+
+export class SetOwnerDto {
+  @ApiProperty() @IsBoolean() isOwner: boolean;
 }

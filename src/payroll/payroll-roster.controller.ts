@@ -12,7 +12,7 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { Permission, TenantRequest } from '../auth/auth.decorators';
 import {
   PayrollRosterQueryDto,
   PayrollRosterResponseDto,
@@ -21,7 +21,7 @@ import { PayrollRosterService } from './payroll-roster.service';
 
 @ApiBearerAuth()
 @ApiTags('payroll')
-@Roles('OWNER', 'HR', 'FINANCE')
+@Permission('payroll.view')
 @Controller('payroll/runs/:id/employees')
 export class PayrollRosterController {
   constructor(private service: PayrollRosterService) {}

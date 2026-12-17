@@ -14,13 +14,13 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { ScopedPermission, TenantRequest } from '../auth/auth.decorators';
 import { PageDto } from '../common/page.dto';
 import { PayrollExecutionService } from './payroll-execution.service';
 
 @ApiBearerAuth()
 @ApiTags('payslips')
-@Roles('OWNER', 'HR', 'FINANCE', 'EMPLOYEE')
+@ScopedPermission('payslip.view')
 @Controller('payroll/runs')
 export class PayslipController {
   constructor(private service: PayrollExecutionService) {}

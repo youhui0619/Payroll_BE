@@ -1,6 +1,7 @@
 import { PermissionScope, Prisma } from '@prisma/client';
 import {
   Actor,
+  canGrant,
   coverage,
   coverageWhere,
   CoveredEmployee,
@@ -270,5 +271,30 @@ describe('access coverage', () => {
 
   it('matches no employee through the filter when nothing is covered', () => {
     expect(coverageWhere({ kind: 'none' })).toEqual({ id: { in: [] } });
+  });
+});
+
+describe('granting permissions to others', () => {
+  it('lets an owner grant anything', () => {
+    expect(
+      canGrant(actor([], { isOwner: true }), 'role.manage', 'COMPANY'),
+    ).toBe(true);
+  });
+
+  it('needs company-wide reach to grant beyond OWN', () => {
+    const branchHr = actor([{ scope: 'ASSIGNED', locationIds: ['branch-a'] }]);
+    expect(canGrant(branchHr, 'claim.approve', 'ASSIGNED')).toBe(false);
+    expect(canGrant(branchHr, 'claim.approve', 'DIRECT_REPORTS')).toBe(false);
+    const hr = actor([{ scope: 'COMPANY' }]);
+    expect(canGrant(hr, 'claim.approve', 'ASSIGNED')).toBe(true);
+    expect(
+      canGrant(actor([{ scope: 'ASSIGNED' }]), 'claim.approve', 'COMPANY'),
+    ).toBe(true);
+  });
+
+  it('lets a holder pass on an OWN grant', () => {
+    const self = actor([{ permission: 'leave.apply', scope: 'OWN' }]);
+    expect(canGrant(self, 'leave.apply', 'OWN')).toBe(true);
+    expect(canGrant(self, 'claim.apply', 'OWN')).toBe(false);
   });
 });

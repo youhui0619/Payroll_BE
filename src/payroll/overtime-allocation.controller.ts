@@ -15,7 +15,7 @@ import {
   ApiOperation,
   ApiExcludeController,
 } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { Permission, TenantRequest } from '../auth/auth.decorators';
 import { PageDto } from '../common/page.dto';
 import {
   OvertimeAllocationDto,
@@ -26,7 +26,7 @@ import { OvertimeAllocationService } from './overtime-allocation.service';
 
 @ApiBearerAuth()
 @ApiExcludeController()
-@Roles('OWNER', 'HR', 'FINANCE')
+@Permission('payroll.run.prepare')
 @Controller('payroll')
 export class OvertimeAllocationController {
   constructor(private service: OvertimeAllocationService) {}
@@ -58,6 +58,7 @@ export class OvertimeAllocationController {
     return this.service.change(r.membership, runId, requestId, d, false);
   }
 
+  @Permission('payroll.view')
   @Get('overtime/:requestId/allocation-history')
   @ApiOkResponse({ type: OvertimeAllocationHistoryDto })
   history(

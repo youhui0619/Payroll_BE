@@ -17,6 +17,7 @@ import { Public, TenantRequest } from './auth.decorators';
 import { LoginDto, PasswordDto } from './auth.dto';
 import { ActivateAccountDto, ResetPasswordDto } from './account-tokens.dto';
 import { AccountTokensService } from './account-tokens.service';
+import { AccessService } from './access.service';
 
 @Controller('auth')
 export class AuthController {
@@ -24,6 +25,7 @@ export class AuthController {
     private db: Database,
     private jwt: JwtService,
     private accountTokens: AccountTokensService,
+    private access: AccessService,
   ) {}
   @Public()
   @UseGuards(LoginLimitGuard)
@@ -80,10 +82,10 @@ export class AuthController {
       id: user.id,
       name: user.fullName || m.employee?.name || null,
       email: user.email,
-      roles: m.roles,
       companyId: m.companyId,
       membershipId: m.id,
       employeeId: m.employeeId,
+      ...(await this.access.summary(m.id)),
     };
     return {
       data: {
@@ -119,7 +121,7 @@ export class AuthController {
         companyId: m.companyId,
         membershipId: m.id,
         employeeId: m.employeeId,
-        roles: m.roles,
+        ...(await this.access.summary(m.id)),
       },
     };
   }

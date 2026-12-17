@@ -227,3 +227,35 @@ export function coverageWhere(scope: Coverage): Prisma.EmployeeWhereInput {
   if (scope.kind === 'none') return { id: { in: [] } };
   return { OR: scope.rules.map(ruleWhere) };
 }
+
+/** Holds the permission for every employee in the company. */
+export function holdsCompanyWide(actor: Actor, permission: PermissionKey) {
+  return (
+    actor.isOwner ||
+    actor.grants.some(
+      (grant) =>
+        grant.permission === permission &&
+        (grant.scope === 'COMPANY' ||
+          (grant.scope === 'ASSIGNED' &&
+            !grant.locationIds.length &&
+            !grant.departmentIds.length)),
+    )
+  );
+}
+
+/**
+ * Whether the actor may hand this permission to someone else (in a role or as
+ * an extra permission). Owners may grant anything. Others must hold the
+ * permission themselves, and company-wide unless the grant is only `OWN`, so
+ * nobody can give out more reach than they have.
+ */
+export function canGrant(
+  actor: Actor,
+  permission: PermissionKey,
+  scope: PermissionScope,
+) {
+  if (actor.isOwner) return true;
+  return scope === 'OWN'
+    ? hasPermission(actor, permission)
+    : holdsCompanyWide(actor, permission);
+}

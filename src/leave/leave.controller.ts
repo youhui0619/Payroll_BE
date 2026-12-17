@@ -15,7 +15,12 @@ import {
   ApiOperation,
   ApiOkResponse,
 } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import {
+  Permission,
+  ScopedPermission,
+  OwnPermission,
+  TenantRequest,
+} from '../auth/auth.decorators';
 import { DecisionDto } from '../common/domain';
 import {
   LeaveDto,
@@ -36,12 +41,22 @@ import { LeaveService } from './leave.service';
 @Controller('leave')
 export class LeaveController {
   constructor(private service: LeaveService) {}
-  @Get('policies') policies(
-    @Req() r: TenantRequest,
-    @Query() q: LeavePolicyQueryDto,
-  ) {
+  @ScopedPermission(
+    'leave.apply',
+    'leave.apply_on_behalf',
+    'leave.view',
+    'leave.policy.manage',
+  )
+  @Get('policies')
+  policies(@Req() r: TenantRequest, @Query() q: LeavePolicyQueryDto) {
     return this.service.policies(r.membership, q);
   }
+  @ScopedPermission(
+    'leave.apply',
+    'leave.apply_on_behalf',
+    'leave.view',
+    'leave.policy.manage',
+  )
   @Get('policies/:id')
   policyDetail(
     @Req() r: TenantRequest,
@@ -50,12 +65,12 @@ export class LeaveController {
     return this.service.policy(r.membership, id);
   }
   @Post('policies')
-  @Roles('OWNER', 'HR')
+  @Permission('leave.policy.manage')
   policy(@Req() r: TenantRequest, @Body() d: LeavePolicyDto) {
     return this.service.createPolicy(r.membership, d);
   }
   @Patch('policies/:id')
-  @Roles('OWNER', 'HR')
+  @Permission('leave.policy.manage')
   updatePolicy(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
@@ -64,7 +79,7 @@ export class LeaveController {
     return this.service.updatePolicy(r.membership, id, d);
   }
   @Post('policies/:id/deactivate')
-  @Roles('OWNER', 'HR')
+  @Permission('leave.policy.manage')
   deactivatePolicy(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
@@ -72,15 +87,16 @@ export class LeaveController {
     return this.service.deactivatePolicy(r.membership, id);
   }
   @Post('grants')
-  @Roles('OWNER', 'HR')
+  @Permission('leave.entitlement.manage')
   grant(@Req() r: TenantRequest, @Body() d: GrantDto) {
     return this.service.grant(r.membership, d);
   }
   @Post('accruals/run')
-  @Roles('OWNER', 'HR')
+  @Permission('leave.entitlement.manage')
   accrue(@Req() r: TenantRequest, @Body() d: LeaveAccrualDto) {
     return this.service.accrue(r.membership, d);
   }
+  @OwnPermission('leave.view')
   @Get('me/balances')
   @ApiOkResponse({ type: LeaveBalanceResponseDto })
   @ApiOperation({
@@ -90,7 +106,7 @@ export class LeaveController {
     return this.service.balance(r.membership, q);
   }
   @Get('employees/:id/balances')
-  @Roles('OWNER', 'HR')
+  @Permission('leave.view')
   @ApiOkResponse({ type: LeaveBalanceResponseDto })
   @ApiOperation({
     summary: 'Read an employee leave balance in the authenticated company.',
@@ -103,13 +119,14 @@ export class LeaveController {
     return this.service.balance(r.membership, q, id);
   }
   @Get('overview')
-  @Roles('OWNER', 'HR')
+  @Permission('leave.view')
   @ApiOperation({
     summary: 'Read a paginated employee leave balance overview.',
   })
   overview(@Req() r: TenantRequest, @Query() q: LeaveOverviewQueryDto) {
     return this.service.overview(r.membership, q);
   }
+  @ScopedPermission('leave.view', 'leave.approve')
   @Get('applications/:id')
   @ApiOperation({
     summary: 'Read a leave application and retained reviewer decisions.',
@@ -117,6 +134,7 @@ export class LeaveController {
   detail(@Req() r: TenantRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.detail(r.membership, id);
   }
+  @ScopedPermission('leave.apply', 'leave.apply_on_behalf')
   @Patch('applications/:id')
   @ApiOperation({
     summary:
@@ -129,12 +147,13 @@ export class LeaveController {
   ) {
     return this.service.edit(r.membership, id, d);
   }
+  @OwnPermission('leave.view')
   @Get('me/applications')
   own(@Req() r: TenantRequest, @Query() q: LeaveApplicationQueryDto) {
     return this.service.list(r.membership, q);
   }
   @Get('employees/:id/applications')
-  @Roles('OWNER', 'HR')
+  @Permission('leave.view')
   employeeApplications(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
@@ -143,17 +162,21 @@ export class LeaveController {
     return this.service.list(r.membership, q, false, id);
   }
   @Get('applications')
-  @Roles('OWNER', 'HR')
+  @Permission('leave.view')
   all(@Req() r: TenantRequest, @Query() q: LeaveApplicationQueryDto) {
     return this.service.list(r.membership, q, true);
   }
+  @ScopedPermission('leave.approve')
   @Get('pending')
   pending(@Req() r: TenantRequest, @Query() q: LeaveApplicationQueryDto) {
     return this.service.pending(r.membership, q);
   }
-  @Post('applications') create(@Req() r: TenantRequest, @Body() d: LeaveDto) {
+  @ScopedPermission('leave.apply', 'leave.apply_on_behalf')
+  @Post('applications')
+  create(@Req() r: TenantRequest, @Body() d: LeaveDto) {
     return this.service.create(r.membership, d);
   }
+  @ScopedPermission('leave.apply', 'leave.apply_on_behalf')
   @Post('applications/:id/submit')
   @ApiOperation({
     summary: 'Return a leave application created with its approval status',
@@ -163,17 +186,18 @@ export class LeaveController {
   submit(@Req() r: TenantRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.submit(r.membership, id);
   }
-  @Post('applications/:id/decision') decide(
+  @ScopedPermission('leave.approve')
+  @Post('applications/:id/decision')
+  decide(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: DecisionDto,
   ) {
     return this.service.decide(r.membership, id, d);
   }
-  @Post('applications/:id/cancel') cancel(
-    @Req() r: TenantRequest,
-    @Param('id', ParseUUIDPipe) id: string,
-  ) {
+  @ScopedPermission('leave.apply', 'leave.apply_on_behalf')
+  @Post('applications/:id/cancel')
+  cancel(@Req() r: TenantRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.cancel(r.membership, id);
   }
 }

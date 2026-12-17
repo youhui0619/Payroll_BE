@@ -236,6 +236,14 @@ async function main() {
     );
     const reset = await accountTokens.issuePasswordReset(
       owner,
+      {
+        membershipId: owner.id,
+        companyId: owner.companyId,
+        userId: owner.userId,
+        employeeId: null,
+        isOwner: true,
+        grants: [],
+      },
       activated.data.membershipId,
     );
     await accountTokens.resetPassword({

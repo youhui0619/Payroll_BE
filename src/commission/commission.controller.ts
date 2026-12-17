@@ -11,7 +11,7 @@ import {
   Req,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { Permission, TenantRequest } from '../auth/auth.decorators';
 import { DecisionDto } from '../common/domain';
 import {
   CommissionRecordDto,
@@ -27,7 +27,7 @@ export class CommissionController {
   constructor(private service: CommissionService) {}
 
   @Get('records/pending')
-  @Roles('OWNER', 'HR', 'FINANCE')
+  @Permission('commission.approve')
   pendingRecords(
     @Req() r: TenantRequest,
     @Query() q: CommissionRecordQueryDto,
@@ -36,19 +36,19 @@ export class CommissionController {
   }
 
   @Get('records')
-  @Roles('OWNER', 'HR', 'FINANCE')
+  @Permission('commission.view')
   records(@Req() r: TenantRequest, @Query() q: CommissionRecordQueryDto) {
     return this.service.listRecords(r.membership, q);
   }
 
   @Post('records')
-  @Roles('OWNER', 'HR', 'FINANCE')
+  @Permission('commission.manage')
   createRecord(@Req() r: TenantRequest, @Body() d: CommissionRecordDto) {
     return this.service.createRecord(r.membership, d);
   }
 
   @Get('records/:id')
-  @Roles('OWNER', 'HR', 'FINANCE')
+  @Permission('commission.view', 'commission.approve')
   @ApiOperation({ summary: 'Read an employee commission entry.' })
   recordDetail(
     @Req() r: TenantRequest,
@@ -58,7 +58,7 @@ export class CommissionController {
   }
 
   @Patch('records/:id')
-  @Roles('OWNER', 'HR', 'FINANCE')
+  @Permission('commission.manage')
   updateRecord(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
@@ -68,7 +68,7 @@ export class CommissionController {
   }
 
   @Delete('records/:id')
-  @Roles('OWNER', 'HR', 'FINANCE')
+  @Permission('commission.manage')
   deleteRecord(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
@@ -77,7 +77,7 @@ export class CommissionController {
   }
 
   @Post('records/:id/decision')
-  @Roles('OWNER', 'HR', 'FINANCE')
+  @Permission('commission.approve')
   decideRecord(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
@@ -87,7 +87,7 @@ export class CommissionController {
   }
 
   @Post('records/:id/cancel')
-  @Roles('OWNER', 'HR', 'FINANCE')
+  @Permission('commission.manage')
   cancelRecord(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,

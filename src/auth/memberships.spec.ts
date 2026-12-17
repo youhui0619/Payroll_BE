@@ -1,86 +1,387 @@
-import { Membership } from '@prisma/client';
+import { Membership, PermissionScope } from '@prisma/client';
 import { MembershipsService } from './memberships.service';
-const owner = {
-  userId: 'owner',
+import { Actor, Grant } from './access';
+import { PermissionKey } from './permissions';
+
+const me = { userId: 'me', companyId: 'company' } as Membership;
+
+const grant = (
+  permission: PermissionKey,
+  scope: PermissionScope = 'COMPANY',
+): Grant => ({ permission, scope, locationIds: [], departmentIds: [] });
+
+const ownerActor: Actor = {
+  membershipId: 'mine',
   companyId: 'company',
-  roles: ['OWNER'],
-} as Membership;
+  userId: 'me',
+  employeeId: null,
+  isOwner: true,
+  grants: [],
+};
+
+/** A user manager who can also hand out claim and leave approval. */
+const hrActor: Actor = {
+  ...ownerActor,
+  isOwner: false,
+  grants: [
+    grant('user.manage'),
+    grant('claim.approve'),
+    grant('leave.approve'),
+    grant('leave.apply', 'OWN'),
+  ],
+};
+
+/** A member row as membershipSelection returns it. */
+function target(
+  overrides: Partial<{
+    userId: string;
+    isOwner: boolean;
+    active: boolean;
+    roleAssignments: unknown[];
+    extraPermissions: unknown[];
+  }> = {},
+) {
+  return {
+    id: 'member',
+    companyId: 'company',
+    userId: 'other',
+    employeeId: null,
+    employee: null,
+    active: true,
+    user: { email: 'other@example.com', fullName: 'Other' },
+    isOwner: false,
+    roleAssignments: [],
+    extraPermissions: [],
+    ...overrides,
+  };
+}
+
 function database() {
   const db: any = {
-    membership: { findFirst: jest.fn(), count: jest.fn(), update: jest.fn() },
+    membership: {
+      findFirst: jest.fn(),
+      findUniqueOrThrow: jest.fn(),
+      count: jest.fn(),
+      update: jest.fn(),
+    },
+    user: { update: jest.fn() },
+    role: { findMany: jest.fn() },
+    membershipRole: { deleteMany: jest.fn(), create: jest.fn() },
+    membershipPermission: { deleteMany: jest.fn(), create: jest.fn() },
+    workLocation: { count: jest.fn() },
+    department: { count: jest.fn() },
     auditEvent: { create: jest.fn() },
   };
   db.$transaction = jest.fn((fn) => fn(db));
   return db;
 }
-describe('membership administration', () => {
-  it('prevents an owner removing their own access', async () => {
-    const db = database();
-    db.membership.findFirst.mockResolvedValue({
-      ...owner,
-      id: 'member',
-      active: true,
+
+const role = (id: string, permissions: Grant[], active = true) => ({
+  id,
+  active,
+  permissions: permissions.map(({ permission, scope }) => ({
+    permission,
+    scope,
+  })),
+});
+
+describe('member access administration', () => {
+  describe('update', () => {
+    it('prevents deactivating yourself', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target({ userId: 'me' }));
+      await expect(
+        new MembershipsService(db).update(me, ownerActor, 'member', {
+          active: false,
+        }),
+      ).rejects.toMatchObject({ response: { code: 'SELF_ACCESS_REMOVAL' } });
+      expect(db.membership.update).not.toHaveBeenCalled();
     });
-    await expect(
-      new MembershipsService(db).update(owner, 'member', {
-        roles: ['HR'],
-        active: true,
-      }),
-    ).rejects.toMatchObject({ response: { code: 'SELF_ACCESS_REMOVAL' } });
-    expect(db.membership.update).not.toHaveBeenCalled();
+
+    it('keeps the last active owner', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target({ isOwner: true }));
+      db.membership.count.mockResolvedValue(0);
+      await expect(
+        new MembershipsService(db).update(me, ownerActor, 'member', {
+          active: false,
+        }),
+      ).rejects.toMatchObject({ response: { code: 'LAST_OWNER' } });
+    });
+
+    it('lets only an owner change an owner', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target({ isOwner: true }));
+      await expect(
+        new MembershipsService(db).update(me, hrActor, 'member', {
+          fullName: 'X',
+        }),
+      ).rejects.toMatchObject({ status: 403 });
+    });
+
+    it('rejects a foreign company membership', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(null);
+      await expect(
+        new MembershipsService(db).update(me, ownerActor, 'foreign', {
+          active: true,
+        }),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(db.membership.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'foreign', companyId: 'company' },
+        }),
+      );
+    });
+
+    it('deactivates and records an audit event', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      await new MembershipsService(db).update(me, ownerActor, 'member', {
+        active: false,
+      });
+      expect(db.membership.update).toHaveBeenCalledWith({
+        where: { id: 'member' },
+        data: { active: false },
+      });
+      expect(db.auditEvent.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          action: 'MEMBERSHIP_UPDATED',
+          resourceId: 'member',
+        }),
+      });
+    });
   });
-  it('preserves the last active owner', async () => {
-    const db = database();
-    db.membership.findFirst.mockResolvedValue({
-      userId: 'other',
-      roles: ['OWNER'],
-      active: true,
+
+  describe('roles', () => {
+    it('prevents changing your own roles', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target({ userId: 'me' }));
+      await expect(
+        new MembershipsService(db).setRoles(me, ownerActor, 'member', {
+          roles: [],
+        }),
+      ).rejects.toMatchObject({ response: { code: 'SELF_ACCESS_CHANGE' } });
     });
-    db.membership.count.mockResolvedValue(0);
-    await expect(
-      new MembershipsService(db).update(owner, 'member', {
-        roles: ['HR'],
-        active: true,
-      }),
-    ).rejects.toMatchObject({ response: { code: 'LAST_OWNER' } });
+
+    it('lets a non-owner assign a role they could grant', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      db.role.findMany.mockResolvedValue([
+        role('approver', [grant('claim.approve', 'DIRECT_REPORTS')]),
+      ]);
+      await new MembershipsService(db).setRoles(me, hrActor, 'member', {
+        roles: [{ roleId: 'approver' }],
+      });
+      expect(db.membershipRole.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          membershipId: 'member',
+          roleId: 'approver',
+        }),
+      });
+    });
+
+    it('refuses a role with permissions the non-owner does not hold', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      db.role.findMany.mockResolvedValue([
+        role('admin', [grant('role.manage')]),
+      ]);
+      await expect(
+        new MembershipsService(db).setRoles(me, hrActor, 'member', {
+          roles: [{ roleId: 'admin' }],
+        }),
+      ).rejects.toMatchObject({
+        response: { code: 'PERMISSION_NOT_GRANTABLE' },
+      });
+      expect(db.membershipRole.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('keeps an unchanged role the non-owner could not grant', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(
+        target({
+          roleAssignments: [
+            {
+              id: 'a',
+              role: { id: 'admin', active: true, permissions: [] },
+              locations: [],
+              departments: [],
+            },
+          ],
+        }),
+      );
+      db.role.findMany.mockResolvedValue([
+        role('admin', [grant('role.manage')]),
+        role('approver', [grant('claim.approve')]),
+      ]);
+      await new MembershipsService(db).setRoles(me, hrActor, 'member', {
+        roles: [{ roleId: 'admin' }, { roleId: 'approver' }],
+      });
+      expect(db.membershipRole.create).toHaveBeenCalledTimes(2);
+    });
+
+    it('refuses inactive, unknown or repeated roles', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      db.role.findMany.mockResolvedValue([role('old', [], false)]);
+      const service = new MembershipsService(db);
+      await expect(
+        service.setRoles(me, ownerActor, 'member', {
+          roles: [{ roleId: 'old' }],
+        }),
+      ).rejects.toMatchObject({ response: { code: 'ROLE_INACTIVE' } });
+      db.role.findMany.mockResolvedValue([]);
+      await expect(
+        service.setRoles(me, ownerActor, 'member', {
+          roles: [{ roleId: 'gone' }],
+        }),
+      ).rejects.toMatchObject({ response: { code: 'INVALID_ROLE' } });
+      await expect(
+        service.setRoles(me, ownerActor, 'member', {
+          roles: [{ roleId: 'x' }, { roleId: 'x' }],
+        }),
+      ).rejects.toMatchObject({ response: { code: 'DUPLICATE_ROLE' } });
+    });
+
+    it('limits an assignment to selected branches of the company', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      db.role.findMany.mockResolvedValue([
+        role('branch-hr', [grant('claim.approve', 'ASSIGNED')]),
+      ]);
+      db.workLocation.count.mockResolvedValue(2);
+      await new MembershipsService(db).setRoles(me, ownerActor, 'member', {
+        roles: [{ roleId: 'branch-hr', locationIds: ['b', 'a'] }],
+      });
+      expect(db.workLocation.count).toHaveBeenCalledWith({
+        where: { companyId: 'company', id: { in: ['b', 'a'] } },
+      });
+      expect(db.membershipRole.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          locations: {
+            createMany: {
+              data: [
+                { companyId: 'company', locationId: 'a' },
+                { companyId: 'company', locationId: 'b' },
+              ],
+            },
+          },
+        }),
+      });
+      db.workLocation.count.mockResolvedValue(1);
+      db.membershipRole.create.mockClear();
+      await expect(
+        new MembershipsService(db).setRoles(me, ownerActor, 'member', {
+          roles: [{ roleId: 'branch-hr', locationIds: ['a', 'foreign'] }],
+        }),
+      ).rejects.toMatchObject({ response: { code: 'INVALID_LOCATION' } });
+    });
   });
-  it('rejects a foreign company membership', async () => {
-    const db = database();
-    db.membership.findFirst.mockResolvedValue(null);
-    await expect(
-      new MembershipsService(db).update(owner, 'foreign', {
-        roles: ['HR'],
-        active: true,
-      }),
-    ).rejects.toMatchObject({ status: 404 });
-    expect(db.membership.findFirst).toHaveBeenCalledWith({
-      where: { id: 'foreign', companyId: 'company' },
+
+  describe('extra permissions', () => {
+    it('adds a permission the non-owner holds company-wide', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      await new MembershipsService(db).setPermissions(me, hrActor, 'member', {
+        permissions: [
+          { permission: 'leave.approve', scope: 'HEADED_DEPARTMENTS' },
+        ],
+      });
+      expect(db.membershipPermission.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          permission: 'leave.approve',
+          scope: 'HEADED_DEPARTMENTS',
+        }),
+      });
+    });
+
+    it('refuses a scope the permission does not allow', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      await expect(
+        new MembershipsService(db).setPermissions(me, ownerActor, 'member', {
+          permissions: [{ permission: 'payroll.run.pay', scope: 'OWN' }],
+        }),
+      ).rejects.toMatchObject({ response: { code: 'INVALID_SCOPE' } });
+    });
+
+    it('refuses branches on a scope other than ASSIGNED', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      db.workLocation.count.mockResolvedValue(1);
+      await expect(
+        new MembershipsService(db).setPermissions(me, ownerActor, 'member', {
+          permissions: [
+            {
+              permission: 'claim.approve',
+              scope: 'COMPANY',
+              locationIds: ['a'],
+            },
+          ],
+        }),
+      ).rejects.toMatchObject({ response: { code: 'COVERAGE_NOT_ALLOWED' } });
+    });
+
+    it('refuses a permission the non-owner lacks', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      await expect(
+        new MembershipsService(db).setPermissions(me, hrActor, 'member', {
+          permissions: [{ permission: 'payroll.run.pay', scope: 'COMPANY' }],
+        }),
+      ).rejects.toMatchObject({
+        response: { code: 'PERMISSION_NOT_GRANTABLE' },
+      });
     });
   });
-  it('changes access and records an audit event atomically', async () => {
-    const db = database();
-    db.membership.findFirst.mockResolvedValue({
-      userId: 'hr',
-      roles: ['HR'],
-      active: true,
+
+  describe('owner', () => {
+    it('lets only owners change owners', async () => {
+      const db = database();
+      await expect(
+        new MembershipsService(db).setOwner(me, hrActor, 'member', {
+          isOwner: true,
+        }),
+      ).rejects.toMatchObject({ status: 403 });
     });
-    await new MembershipsService(db).update(owner, 'member', {
-      roles: ['FINANCE'],
-      active: false,
+
+    it('grants owner and keeps the legacy role column in step', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      db.membership.findUniqueOrThrow.mockResolvedValue({
+        roles: ['EMPLOYEE'],
+      });
+      await new MembershipsService(db).setOwner(me, ownerActor, 'member', {
+        isOwner: true,
+      });
+      expect(db.membership.update).toHaveBeenCalledWith({
+        where: { id: 'member' },
+        data: { isOwner: true, roles: ['EMPLOYEE', 'OWNER'] },
+      });
     });
-    expect(db.membership.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { roles: ['FINANCE'], active: false } }),
-    );
-    expect(db.auditEvent.create).toHaveBeenCalledWith({
-      data: {
-        companyId: 'company',
-        actorId: 'owner',
-        action: 'MEMBERSHIP_ACCESS_UPDATED',
-        resourceId: 'member',
-      },
+
+    it('prevents removing your own owner access', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(
+        target({ userId: 'me', isOwner: true }),
+      );
+      await expect(
+        new MembershipsService(db).setOwner(me, ownerActor, 'member', {
+          isOwner: false,
+        }),
+      ).rejects.toMatchObject({ response: { code: 'SELF_ACCESS_REMOVAL' } });
     });
-    expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), {
-      isolationLevel: 'Serializable',
+
+    it('keeps the last active owner', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target({ isOwner: true }));
+      db.membership.count.mockResolvedValue(0);
+      await expect(
+        new MembershipsService(db).setOwner(me, ownerActor, 'member', {
+          isOwner: false,
+        }),
+      ).rejects.toMatchObject({ response: { code: 'LAST_OWNER' } });
     });
   });
 });
