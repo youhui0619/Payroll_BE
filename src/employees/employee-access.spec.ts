@@ -36,8 +36,11 @@ describe('employee HTTP access', () => {
   let roleKey: string;
   const db = {
     membership: { findFirst: jest.fn(), findUniqueOrThrow: jest.fn() },
-    employee: { findFirst: jest.fn(), count: jest.fn() },
+    employee: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn() },
     department: { findMany: jest.fn() },
+    $transaction: jest.fn((operations: Promise<unknown>[]) =>
+      Promise.all(operations),
+    ),
   };
   beforeAll(async () => {
     const module = await Test.createTestingModule({
@@ -97,17 +100,30 @@ describe('employee HTTP access', () => {
       .expect(200);
     expect(result.body.data.id).toBe('employee');
   });
-  it('prevents employees from listing staff', async () => {
+  it('limits the employee list to what employee.view reaches (own record)', async () => {
+    db.employee.findMany.mockResolvedValue([]);
+    db.employee.count.mockResolvedValue(0);
     await request(app.getHttpServer())
       .get('/api/v1/employees')
       .set('Authorization', 'Bearer test')
-      .expect(403);
+      .expect(200);
+    expect(db.employee.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [
+            expect.objectContaining({ companyId: 'company' }),
+            { companyId: 'company', OR: [{ id: 'employee' }] },
+          ],
+        },
+      }),
+    );
   });
-  it('prevents employees from reading another profile', async () => {
+  it('hides another employee profile', async () => {
+    db.employee.count.mockResolvedValue(0);
     await request(app.getHttpServer())
       .get('/api/v1/employees/00000000-0000-4000-8000-000000000001')
       .set('Authorization', 'Bearer test')
-      .expect(403);
+      .expect(404);
   });
   it('prevents employees from creating accounts', async () => {
     await request(app.getHttpServer())

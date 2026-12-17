@@ -328,9 +328,14 @@ export class EmployeesService {
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
   }
-  async list(companyId: string, q: EmployeeQueryDto) {
+  /** `scope` limits the list to the employees the caller may see. */
+  async list(
+    companyId: string,
+    q: EmployeeQueryDto,
+    scope: Prisma.EmployeeWhereInput = {},
+  ) {
     const search = q.search?.trim();
-    const commonWhere: Prisma.EmployeeWhereInput = {
+    const filters: Prisma.EmployeeWhereInput = {
       companyId,
       ...(q.active !== undefined ? { active: q.active } : {}),
       ...(q.departmentId ? { departmentId: q.departmentId } : {}),
@@ -348,6 +353,7 @@ export class EmployeesService {
           }
         : {}),
     };
+    const commonWhere: Prisma.EmployeeWhereInput = { AND: [filters, scope] };
     const where: Prisma.EmployeeWhereInput = {
       ...commonWhere,
       ...(q.employmentStatus ? { employmentStatus: q.employmentStatus } : {}),
@@ -400,9 +406,14 @@ export class EmployeesService {
     );
   }
 
-  async exportCsv(m: Membership, q: EmployeeQueryDto) {
+  /** `scope` limits the export to the employees the caller may export. */
+  async exportCsv(
+    m: Membership,
+    q: EmployeeQueryDto,
+    scope: Prisma.EmployeeWhereInput = {},
+  ) {
     const search = q.search?.trim();
-    const where: Prisma.EmployeeWhereInput = {
+    const filters: Prisma.EmployeeWhereInput = {
       companyId: m.companyId,
       ...(q.active !== undefined ? { active: q.active } : {}),
       ...(q.departmentId ? { departmentId: q.departmentId } : {}),
@@ -422,7 +433,7 @@ export class EmployeesService {
         : {}),
     };
     const rows = await this.db.employee.findMany({
-      where,
+      where: { AND: [filters, scope] },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
       take: 5001,
       select: {
@@ -534,7 +545,21 @@ export class EmployeesService {
       },
     });
   }
-  async get(companyId: string, id: string) {
+  /** Where an employee sits, for access checks: manager, department and branch. */
+  async accessRecord(companyId: string, id: string) {
+    return this.db.employee.findUnique({
+      where: { companyId_id: { companyId, id } },
+      select: {
+        id: true,
+        managerId: true,
+        departmentId: true,
+        locationId: true,
+      },
+    });
+  }
+
+  /** `includePay: false` leaves out salary history and current salary. */
+  async get(companyId: string, id: string, { includePay = true } = {}) {
     const data = await this.db.employee.findUnique({
       where: { companyId_id: { companyId, id } },
       include: {
@@ -548,16 +573,16 @@ export class EmployeesService {
           select: {
             id: true,
             active: true,
-            roles: true,
+            isOwner: true,
             user: { select: { id: true, email: true, fullName: true } },
           },
         },
-        salaries: { orderBy: { effectiveFrom: 'desc' } },
+        salaries: includePay ? { orderBy: { effectiveFrom: 'desc' } } : false,
       },
     });
     if (!data) throw new NotFoundException();
     const { employeeWorkSchedule, schedule, ...employee } = data;
-    const salaries = data.salaries.map((salary) => ({
+    const salaries = (data.salaries ?? []).map((salary) => ({
       ...salary,
       amount: salary.amount.toFixed(2),
     }));
@@ -575,9 +600,13 @@ export class EmployeesService {
         workingSchedule: normalizeWorkingSchedule(
           employeeWorkSchedule?.scheduleDays ?? schedule?.scheduleDays,
         ),
-        basicSalary: currentSalary?.amount ?? null,
-        salaries,
-        currentSalary,
+        ...(includePay
+          ? {
+              basicSalary: currentSalary?.amount ?? null,
+              salaries,
+              currentSalary,
+            }
+          : {}),
       },
     };
   }

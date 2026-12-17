@@ -162,7 +162,10 @@ Modules: leave, claim, overtime, attendance adjustment, commission, payroll run.
 
 ## 5. Implementation order
 
-Progress (2026-12-18): steps 1, 2, 3 and 6 are done on `feat/dynamic-rbac`. Steps 4 and 5 are next.
+Progress (2026-12-18): steps 1, 2, 3 and 6 are done on `feat/dynamic-rbac`. Steps 4 and 5 are in progress, module by module.
+
+Step 4 progress:
+- Employees: done. List and export show only employees the caller's `employee.view` / `employee.export` reaches. Detail, calendar, lifecycle, salary history and account endpoints return 404 outside the caller's scope. The detail omits salary unless `employee.salary.view` reaches the employee. Create and edit must keep the employee inside the caller's `employee.manage` scope, and setting `basicSalary` needs `employee.salary.manage`. The manager picker is open to anyone who manages employees. Self-pay (`payroll.self_pay.manage`) waits for `fix/leaver-pay-and-self-pay-guards` to merge, since that branch adds the self-pay guards.
 
 Notes from step 3:
 - Endpoints use `@Permission` (company-wide) where they were admin-only, so a narrower grant cannot reach a service that does not yet filter by scope. Step 4 moves each endpoint to `@ScopedPermission` as its service learns to filter. Endpoints that had no role guard (applying, approval queues, decisions, payslips) already use `@ScopedPermission`, because their services limit results to the caller's own records and reports.
