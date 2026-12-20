@@ -25,6 +25,14 @@ export async function verifyPayrollCalculation(
     data: { name: 'Calculation integration' },
   });
   const actor = { ...owner, companyId: company.id };
+  const ownerAccess = {
+    membershipId: actor.id,
+    companyId: company.id,
+    userId: actor.userId,
+    employeeId: null,
+    isOwner: true,
+    grants: [],
+  };
   const database = db as Database;
   const payroll = new PayrollService(database);
   const settingsBody = {
@@ -499,13 +507,20 @@ export async function verifyPayrollCalculation(
   assert.equal(notificationList.meta.unreadCount, 1);
   assert.equal(notificationList.data[0].kind, 'PAYSLIP_PUBLISHED');
   await notifications.read(employeeMember, notificationList.data[0].id);
-  const payslip = (await execution.payslip(actor, run.id, employee.id)).data;
+  const payslip = (
+    await execution.payslip(actor, ownerAccess, run.id, employee.id)
+  ).data;
   assert.equal(payslip.status, 'Published');
   assert.equal(payslip.employee.employeeNo, 'CALCULATION');
   assert.equal(payslip.employee.bankAccount, '******7890');
   assert.equal(payslip.footerMessage, 'Prepared by Payroll');
   assert.equal(payslip.earnings.grossPay, expectedGross);
-  const pdf = await execution.payslipPdf(actor, run.id, employee.id);
+  const pdf = await execution.payslipPdf(
+    actor,
+    ownerAccess,
+    run.id,
+    employee.id,
+  );
   assert.equal(pdf.filename, 'CALCULATION-2026-01-payslip.pdf');
   assert.equal(pdf.bytes.toString('ascii').startsWith('%PDF-1.4'), true);
   assert.equal(pdf.bytes.toString('ascii').includes('LINDUNG 24 Jam'), true);
@@ -531,8 +546,12 @@ export async function verifyPayrollCalculation(
     },
   });
   assert.equal(
-    (await execution.payslips(actor, run.id, { page: 1, pageSize: 20 })).meta
-      .total,
+    (
+      await execution.payslips(actor, ownerAccess, run.id, {
+        page: 1,
+        pageSize: 20,
+      })
+    ).meta.total,
     1,
   );
   const employeeActor = {
@@ -540,13 +559,31 @@ export async function verifyPayrollCalculation(
     employeeId: employee.id,
     roles: ['EMPLOYEE'],
   } as Membership;
+  // The employee may see their own payslip, but not one marked ADMINS_ONLY.
+  const employeeAccess = {
+    ...ownerAccess,
+    employeeId: employee.id,
+    isOwner: false,
+    grants: [
+      {
+        permission: 'payslip.view' as const,
+        scope: 'OWN' as const,
+        locationIds: [],
+        departmentIds: [],
+      },
+    ],
+  };
   await assert.rejects(
-    () => execution.payslip(employeeActor, run.id, employee.id),
+    () => execution.payslip(employeeActor, employeeAccess, run.id, employee.id),
     { status: 404 },
   );
   assert.equal(
-    (await execution.payslips(employeeActor, run.id, { page: 1, pageSize: 20 }))
-      .meta.total,
+    (
+      await execution.payslips(employeeActor, employeeAccess, run.id, {
+        page: 1,
+        pageSize: 20,
+      })
+    ).meta.total,
     0,
   );
   const paid = await execution.pay(actor, run.id, {

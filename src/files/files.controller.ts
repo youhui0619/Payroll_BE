@@ -35,14 +35,15 @@ export class FilesController {
       'List accessible, unarchived file metadata; filters never widen access.',
   })
   list(@Req() r: TenantRequest, @Query() q: FileQueryDto) {
-    return this.service.list(r.membership, q);
+    return this.service.list(r.membership, r.actor, q);
   }
   @Post(':id/archive')
   @ApiOperation({
-    summary: 'Archive an unattached document; request documents remain immutable.',
+    summary:
+      'Archive an unattached document; request documents remain immutable.',
   })
   archive(@Req() r: TenantRequest, @Param('id', ParseUUIDPipe) id: string) {
-    return this.service.archive(r.membership, id);
+    return this.service.archive(r.membership, r.actor, id);
   }
   @Post()
   @UseInterceptors(
@@ -79,7 +80,7 @@ export class FilesController {
     @Body() d: UploadDto,
     @UploadedFile() f: Upload,
   ) {
-    return this.service.upload(r.membership, d, f);
+    return this.service.upload(r.membership, r.actor, d, f);
   }
   @Get('public/:id')
   @Public()
@@ -98,7 +99,11 @@ export class FilesController {
     @Param('id', ParseUUIDPipe) id: string,
     @Res() res: Response,
   ) {
-    const { row, bytes } = await this.service.download(r.membership, id);
+    const { row, bytes } = await this.service.download(
+      r.membership,
+      r.actor,
+      id,
+    );
     res.setHeader('Content-Type', row.mimeType);
     res.setHeader(
       'Content-Disposition',

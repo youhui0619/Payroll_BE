@@ -1,8 +1,4 @@
-import {
-  HttpException,
-  ForbiddenException,
-  NotFoundException,
-} from '@nestjs/common';
+import { HttpException, NotFoundException } from '@nestjs/common';
 import { Membership, Prisma } from '@prisma/client';
 import { Actor, hasPermission } from '../auth/access';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -20,8 +16,6 @@ export function localDate(value: Date, timezone: string) {
     day: '2-digit',
   }).format(value);
 }
-export const privileged = (m: Membership, roles: string[]) =>
-  m.roles.some((role) => roles.includes(role));
 /** Who is acting, for the self-pay rule. */
 export type SelfPayActor = Pick<Actor, 'employeeId' | 'isOwner' | 'grants'>;
 
@@ -103,14 +97,6 @@ export async function selfEmployee(
   });
   if (!employee) throw new NotFoundException('Active employee not found.');
   return employee;
-}
-export function mayRead(
-  m: Membership,
-  employeeId: string,
-  roles = ['OWNER', 'HR'],
-) {
-  if (m.employeeId !== employeeId && !privileged(m, roles))
-    throw new ForbiddenException();
 }
 export async function audit(
   tx: Prisma.TransactionClient,

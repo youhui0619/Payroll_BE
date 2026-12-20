@@ -2,6 +2,23 @@ import { FilesService } from './files.service';
 import { sniff } from './files.utils';
 import { Membership } from '@prisma/client';
 import { NotFoundException } from '@nestjs/common';
+const actor = (employeeId: string | null, grants: any[] = []) => ({
+  membershipId: 'membership',
+  companyId: 'company',
+  userId: 'user',
+  employeeId,
+  isOwner: false,
+  grants,
+});
+/** Marks claims paid company-wide, nothing else. */
+const finance = actor('self', [
+  {
+    permission: 'claim.pay',
+    scope: 'COMPANY',
+    locationIds: [],
+    departmentIds: [],
+  },
+]);
 describe('private file boundary', () => {
   it('returns no metadata for an unlinked employee without querying files', async () => {
     const db = { storedFile: { findMany: jest.fn() } };
@@ -15,6 +32,7 @@ describe('private file boundary', () => {
         roles: ['EMPLOYEE'],
         employeeId: null,
       } as Membership,
+      actor(null),
       { page: 1, pageSize: 20 },
     );
     expect(result.data).toEqual([]);
@@ -34,7 +52,7 @@ describe('private file boundary', () => {
         .spyOn(service, 'authorized')
         .mockResolvedValue({ id: 'file', scanStatus: 'INFECTED' } as never);
       await expect(
-        service.download({} as Membership, 'file'),
+        service.download({} as Membership, actor(null), 'file'),
       ).rejects.toMatchObject({ response: { code: 'FILE_QUARANTINED' } });
       expect(storage.get).not.toHaveBeenCalled();
     } finally {
@@ -46,7 +64,7 @@ describe('private file boundary', () => {
     expect(sniff(Buffer.from('%PDF-1.7'))).toBe('application/pdf');
     expect(sniff(Buffer.from('<script>'))).toBeNull();
   });
-  it('does not expose other employee documents to finance', async () => {
+  it('does not expose other employee documents to someone with only claim.pay', async () => {
     const db = {
       storedFile: {
         findUnique: jest.fn().mockResolvedValue({
@@ -65,6 +83,7 @@ describe('private file boundary', () => {
     await expect(
       new FilesService(db as never, {} as never, {} as never).authorized(
         m,
+        finance,
         'file',
       ),
     ).rejects.toBeInstanceOf(NotFoundException);
@@ -72,7 +91,7 @@ describe('private file boundary', () => {
       where: { companyId_id: { companyId: 'company', id: 'file' } },
     });
   });
-  it('allows finance to read linked claim receipts only', async () => {
+  it('lets claim.pay read claim receipts of employees it reaches', async () => {
     const db = {
       storedFile: {
         findUnique: jest.fn().mockResolvedValue({
@@ -87,6 +106,7 @@ describe('private file boundary', () => {
     await expect(
       new FilesService(db as never, {} as never, {} as never).authorized(
         { companyId: 'company', roles: ['FINANCE'] } as Membership,
+        finance,
         'file',
       ),
     ).resolves.toMatchObject({ id: 'file' });

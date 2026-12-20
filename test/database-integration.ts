@@ -912,6 +912,7 @@ async function main() {
     const firstLogo = (
       await logoFiles.upload(
         owner,
+        ownerActor,
         { category: 'COMPANY_LOGO' },
         logoUpload as never,
       )
@@ -919,6 +920,7 @@ async function main() {
     const secondLogo = (
       await logoFiles.upload(
         owner,
+        ownerActor,
         { category: 'COMPANY_LOGO' },
         logoUpload as never,
       )
@@ -969,7 +971,7 @@ async function main() {
     });
     const submitted = (await claims.submit(member, memberActor, draft.id)).data;
     assert.equal(submitted.managerId, manager.id);
-    await assert.rejects(() => files.archive(member, receipt.id));
+    await assert.rejects(() => files.archive(member, memberActor, receipt.id));
     await assert.rejects(() => claims.edit(member, draft.id, input));
     await claims.updateType(owner, limited.id, {
       code: 'RECEIPT',
@@ -1017,16 +1019,26 @@ async function main() {
       },
     });
     const finance = { ...owner, roles: ['FINANCE'] } as Membership;
-    const financeFiles = await files.list(finance, {
+    // Finance here only marks claims paid.
+    const financeActor: Actor = {
+      ...ownerActor,
+      isOwner: false,
+      grants: [accessGrant('claim.pay', 'COMPANY')],
+    };
+    const financeFiles = await files.list(finance, financeActor, {
       page: 1,
       pageSize: 100,
       employeeId: employee.id,
     });
     assert.ok(financeFiles.data.some((file) => file.id === receipt.id));
     assert.ok(!financeFiles.data.some((file) => file.id === privateDoc.id));
-    await assert.rejects(() => files.archive(finance, privateDoc.id));
-    await files.archive(member, privateDoc.id);
-    await assert.rejects(() => files.authorized(member, privateDoc.id));
+    await assert.rejects(() =>
+      files.archive(finance, financeActor, privateDoc.id),
+    );
+    await files.archive(member, memberActor, privateDoc.id);
+    await assert.rejects(() =>
+      files.authorized(member, memberActor, privateDoc.id),
+    );
     const race = (
       await claims.create(member, memberActor, { ...input, typeId: type.id })
     ).data;
@@ -1051,7 +1063,7 @@ async function main() {
     });
     await Promise.allSettled([
       claims.submit(member, memberActor, race.id),
-      files.archive(member, racingReceipt.id),
+      files.archive(member, memberActor, racingReceipt.id),
     ]);
     const raceResult = await db.claim.findUniqueOrThrow({
       where: { id: race.id },
@@ -1099,6 +1111,7 @@ async function main() {
       (
         await files.list(
           { ...member, employeeId: null },
+          { ...memberActor, employeeId: null },
           { page: 1, pageSize: 20 },
         )
       ).data.length,

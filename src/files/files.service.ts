@@ -11,17 +11,35 @@ import {
   makeStatusCounts,
 } from '../common/status-summary';
 import { Database } from '../database.module';
-import {
-  audit,
-  fail,
-  mayRead,
-  privileged,
-  selfEmployee,
-} from '../common/domain';
+import { audit, fail, selfEmployee } from '../common/domain';
+import { Actor, hasPermission, holdsCompanyWide } from '../auth/access';
+import { AccessService } from '../auth/access.service';
+import { PermissionKey } from '../auth/permissions';
 import { Storage } from './storage';
 import { Scanner } from './scanner';
 import { Upload, UploadDto, FileQueryDto } from './files.dto';
 import { sniff } from './files.utils';
+
+/**
+ * Besides their own files, who may read another employee's files: anyone
+ * whose employee.manage reaches them (any category), or for request
+ * documents, whoever may see that kind of request for them.
+ */
+const READ_BY_CATEGORY: Record<string, readonly PermissionKey[]> = {
+  CLAIM_RECEIPT: ['claim.view', 'claim.approve', 'claim.pay'],
+  LEAVE_DOCUMENT: ['leave.view', 'leave.approve'],
+  OVERTIME_DOCUMENT: ['overtime.view', 'overtime.approve'],
+};
+/** Who may upload a file for another employee, besides employee.manage. */
+const UPLOAD_BY_CATEGORY: Record<string, readonly PermissionKey[]> = {
+  CLAIM_RECEIPT: ['claim.apply_on_behalf'],
+  LEAVE_DOCUMENT: ['leave.apply_on_behalf'],
+  OVERTIME_DOCUMENT: ['overtime.apply_on_behalf'],
+};
+/** Company logos need company-wide company.manage or settings.manage. */
+const manageLogos = (actor: Actor) =>
+  holdsCompanyWide(actor, 'company.manage') ||
+  holdsCompanyWide(actor, 'settings.manage');
 
 @Injectable()
 export class FilesService {
@@ -29,34 +47,53 @@ export class FilesService {
     private db: Database,
     private storage: Storage,
     private scanner: Scanner,
+    private access: AccessService = new AccessService(db),
   ) {}
-  async list(m: Membership, q: FileQueryDto) {
-    if (!m.employeeId && !privileged(m, ['OWNER', 'HR', 'FINANCE']))
+
+  /** Own files, or files of employees one of the permissions reaches. */
+  private async reaches(
+    actor: Actor,
+    employeeId: string,
+    permissions: readonly PermissionKey[],
+  ) {
+    if (actor.employeeId === employeeId) return true;
+    for (const permission of ['employee.manage' as const, ...permissions])
+      if (await this.access.canFor(actor, permission, employeeId)) return true;
+    return false;
+  }
+
+  /** Prisma filter for the files the caller may read; null when none. */
+  private async readable(
+    actor: Actor,
+  ): Promise<Prisma.StoredFileWhereInput | null> {
+    if (actor.isOwner) return {};
+    const scopes: Prisma.StoredFileWhereInput[] = [];
+    if (actor.employeeId) scopes.push({ employeeId: actor.employeeId });
+    if (manageLogos(actor)) scopes.push({ category: 'COMPANY_LOGO' });
+    if (hasPermission(actor, 'employee.manage'))
+      scopes.push({
+        employee: {
+          is: await this.access.employeeWhere(actor, 'employee.manage'),
+        },
+      });
+    for (const [category, permissions] of Object.entries(READ_BY_CATEGORY))
+      for (const permission of permissions)
+        if (hasPermission(actor, permission))
+          scopes.push({
+            category,
+            employee: {
+              is: await this.access.employeeWhere(actor, permission),
+            },
+          });
+    return scopes.length ? { OR: scopes } : null;
+  }
+
+  async list(m: Membership, actor: Actor, q: FileQueryDto) {
+    const access = await this.readable(actor);
+    if (!access)
       return paginated([], 0, q, {
         summary: { statusCounts: makeStatusCounts(FILE_SCAN_STATUS_VALUES) },
       });
-    const access: Prisma.StoredFileWhereInput = privileged(m, ['OWNER', 'HR'])
-      ? {}
-      : {
-          OR: [
-            ...(m.employeeId ? [{ employeeId: m.employeeId }] : []),
-            ...(privileged(m, ['FINANCE']) || m.employeeId
-              ? [
-                  {
-                    category: 'CLAIM_RECEIPT',
-                    claim: privileged(m, ['FINANCE'])
-                      ? { is: { companyId: m.companyId } }
-                      : {
-                          is: {
-                            companyId: m.companyId,
-                            managerId: m.employeeId,
-                          },
-                        },
-                  },
-                ]
-              : []),
-          ],
-        };
     const where: Prisma.StoredFileWhereInput = {
       companyId: m.companyId,
       archived: false,
@@ -93,7 +130,8 @@ export class FilesService {
       },
     });
   }
-  async archive(m: Membership, id: string) {
+  /** Unattached files: logos need logo rights; employee documents are yours or need employee.manage over the employee. */
+  async archive(m: Membership, actor: Actor, id: string) {
     return this.db.$transaction(
       async (tx) => {
         const row = await tx.storedFile.findUnique({
@@ -101,11 +139,12 @@ export class FilesService {
         });
         if (!row) throw new NotFoundException();
         if (row.category === 'COMPANY_LOGO') {
-          if (!privileged(m, ['OWNER', 'HR'])) throw new ForbiddenException();
-        } else {
-          if (!row.employeeId) throw new NotFoundException();
-          mayRead(m, row.employeeId);
-        }
+          if (!manageLogos(actor)) throw new ForbiddenException();
+        } else if (
+          !row.employeeId ||
+          !(await this.reaches(actor, row.employeeId, []))
+        )
+          throw new NotFoundException();
         if (row.claimId || row.leaveRequestId || row.overtimeRequestId)
           fail(
             'ATTACHMENT_LOCKED',
@@ -123,7 +162,7 @@ export class FilesService {
       { isolationLevel: 'Serializable' },
     );
   }
-  async upload(m: Membership, d: UploadDto, file: Upload) {
+  async upload(m: Membership, actor: Actor, d: UploadDto, file: Upload) {
     if (!file?.buffer?.length || file.size > 5 * 1024 * 1024)
       fail('INVALID_FILE', 'Upload a non-empty file up to 5 MiB.', 400);
     const mime = sniff(file.buffer);
@@ -138,7 +177,7 @@ export class FilesService {
       ? null
       : (d.employeeId ?? (await selfEmployee(this.db, m)).id);
     if (companyLogo) {
-      if (!privileged(m, ['OWNER', 'HR'])) throw new ForbiddenException();
+      if (!manageLogos(actor)) throw new ForbiddenException();
       if (d.employeeId || d.claimId || d.leaveRequestId || d.overtimeRequestId)
         fail(
           'INVALID_ATTACHMENT',
@@ -146,7 +185,14 @@ export class FilesService {
           400,
         );
     } else {
-      mayRead(m, employeeId);
+      if (
+        !(await this.reaches(
+          actor,
+          employeeId as string,
+          UPLOAD_BY_CATEGORY[d.category] ?? [],
+        ))
+      )
+        throw new NotFoundException();
       if (
         !(await this.db.employee.findFirst({
           where: { id: employeeId, companyId: m.companyId, active: true },
@@ -198,8 +244,7 @@ export class FilesService {
                 status: 'PENDING',
               },
             });
-            if (!claim)
-              throw new NotFoundException('Active claim not found.');
+            if (!claim) throw new NotFoundException('Active claim not found.');
           }
           if (d.leaveRequestId) {
             const leave = await tx.leaveRequest.findFirst({
@@ -223,9 +268,7 @@ export class FilesService {
               },
             });
             if (!overtime)
-              throw new NotFoundException(
-                'Active overtime request not found.',
-              );
+              throw new NotFoundException('Active overtime request not found.');
           }
           const data = await tx.storedFile.create({
             data: {
@@ -277,46 +320,25 @@ export class FilesService {
       throw error;
     }
   }
-  async authorized(m: Membership, id: string) {
+  /** The file, if the caller may read it (see READ_BY_CATEGORY). */
+  async authorized(m: Membership, actor: Actor, id: string) {
     const row = await this.db.storedFile.findUnique({
       where: { companyId_id: { companyId: m.companyId, id } },
     });
     if (!row || row.archived) throw new NotFoundException();
-    let access =
-      m.employeeId === row.employeeId || privileged(m, ['OWNER', 'HR']);
-    if (!access && row.category === 'CLAIM_RECEIPT' && row.claimId) {
-      const claim = await this.db.claim.findUnique({
-        where: { companyId_id: { companyId: m.companyId, id: row.claimId } },
-      });
-      access =
-        !!claim &&
-        (privileged(m, ['FINANCE']) ||
-          (!!m.employeeId && claim.managerId === m.employeeId));
-    }
-    if (
-      !access &&
-      row.category === 'OVERTIME_DOCUMENT' &&
-      row.overtimeRequestId
-    ) {
-      const overtime = await this.db.overtimeRequest.findUnique({
-        where: {
-          companyId_id: {
-            companyId: m.companyId,
-            id: row.overtimeRequestId,
-          },
-        },
-        include: { employee: { select: { managerId: true } } },
-      });
-      access =
-        !!overtime &&
-        !!m.employeeId &&
-        overtime.employee.managerId === m.employeeId;
-    }
+    const access = row.employeeId
+      ? await this.reaches(
+          actor,
+          row.employeeId,
+          READ_BY_CATEGORY[row.category] ?? [],
+        )
+      : row.category === 'COMPANY_LOGO' &&
+        (actor.isOwner || manageLogos(actor));
     if (!access) throw new NotFoundException();
     return row;
   }
-  async download(m: Membership, id: string) {
-    const row = await this.authorized(m, id);
+  async download(m: Membership, actor: Actor, id: string) {
+    const row = await this.authorized(m, actor, id);
     this.assertDownloadable(row.scanStatus);
     const bytes = await this.storage.get(row.id);
     await audit(this.db, m, 'FILE_DOWNLOADED', id);

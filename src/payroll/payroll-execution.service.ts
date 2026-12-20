@@ -2,7 +2,9 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { Membership, Prisma } from '@prisma/client';
 import { Database } from '../database.module';
 import { payrollEmployeeWhere } from './payroll-eligibility';
-import { audit, dateOnly, fail, privileged } from '../common/domain';
+import { audit, dateOnly, fail } from '../common/domain';
+import { Actor, covers, hasPermission } from '../auth/access';
+import { AccessService } from '../auth/access.service';
 import { PageDto, paginated } from '../common/page.dto';
 import { CalculationPreviewDto } from './calculation-preview.dto';
 import { CalculationPreviewService } from './calculation-preview.service';
@@ -29,7 +31,28 @@ export class PayrollExecutionService {
     private db: Database,
     private calculations: CalculationPreviewService,
     private numbering: NumberingService = new NumberingService(),
+    private access: AccessService = new AccessService(db),
   ) {}
+
+  /**
+   * The caller as payroll staff: payslip.view through any scope except OWN.
+   * Staff also see payslips hidden from employees (ADMINS_ONLY).
+   */
+  private staff(actor: Actor): Actor {
+    return {
+      ...actor,
+      grants: actor.grants.filter((grant) => grant.scope !== 'OWN'),
+    };
+  }
+
+  /** Employees see their own published payslip unless it is ADMINS_ONLY. */
+  private ownPayslipVisible(actor: Actor, employeeId: string, snapshot?: any) {
+    return (
+      actor.employeeId === employeeId &&
+      hasPermission(actor, 'payslip.view') &&
+      snapshot?.payslipSettings?.employeeVisibility !== 'ADMINS_ONLY'
+    );
+  }
 
   private async leaveBalances(
     tx: Prisma.TransactionClient,
@@ -690,12 +713,13 @@ export class PayrollExecutionService {
     );
   }
 
-  private canReadPayslip(m: Membership, employeeId: string, snapshot?: any) {
-    if (
-      privileged(m, ['OWNER', 'HR', 'FINANCE']) ||
-      (m.employeeId === employeeId &&
-        snapshot?.payslipSettings?.employeeVisibility !== 'ADMINS_ONLY')
-    )
+  private async canReadPayslip(
+    actor: Actor,
+    employeeId: string,
+    snapshot?: any,
+  ) {
+    if (this.ownPayslipVisible(actor, employeeId, snapshot)) return;
+    if (await this.access.canFor(this.staff(actor), 'payslip.view', employeeId))
       return;
     throw new NotFoundException();
   }
@@ -989,7 +1013,13 @@ export class PayrollExecutionService {
     };
   }
 
-  async payslips(m: Membership, runId: string, q: PageDto) {
+  /** Published payslips of the run that the caller's payslip.view reaches. */
+  async payslips(m: Membership, actor: Actor, runId: string, q: PageDto) {
+    const staffScope = await this.access.coverage(
+      this.staff(actor),
+      'payslip.view',
+    );
+    const reach = await this.access.employeeWhere(actor, 'payslip.view');
     return this.db.$transaction(async (tx) => {
       const run = await this.run(tx, m, runId);
       if (!['PUBLISHED', 'PAID'].includes(run.status))
@@ -998,14 +1028,10 @@ export class PayrollExecutionService {
           'Payslips are available after publication.',
           409,
         );
-      if (!privileged(m, ['OWNER', 'HR', 'FINANCE']) && !m.employeeId)
-        return paginated([], 0, q);
-      const where = {
+      const where: Prisma.PayrollEmployeeWhereInput = {
         companyId: m.companyId,
         runId,
-        ...(!privileged(m, ['OWNER', 'HR', 'FINANCE']) && m.employeeId
-          ? { employeeId: m.employeeId }
-          : {}),
+        employee: { is: reach },
       };
       const [rows, total] = await Promise.all([
         tx.payrollEmployee.findMany({
@@ -1017,26 +1043,26 @@ export class PayrollExecutionService {
         }),
         tx.payrollEmployee.count({ where }),
       ]);
-      const visibleRows = rows.filter((row) => {
-        try {
-          this.canReadPayslip(m, row.employeeId, row.snapshot);
-          return true;
-        } catch {
-          return false;
-        }
-      });
+      const visibleRows = rows.filter(
+        (row) =>
+          covers(staffScope, row.employee) ||
+          this.ownPayslipVisible(actor, row.employeeId, row.snapshot),
+      );
       return paginated(
         visibleRows.map((row) => this.payslipData(row, run)),
-        privileged(m, ['OWNER', 'HR', 'FINANCE']) || visibleRows.length
-          ? total
-          : 0,
+        total - (rows.length - visibleRows.length),
         q,
       );
     });
   }
 
-  async payslip(m: Membership, runId: string, employeeId: string) {
-    this.canReadPayslip(m, employeeId);
+  async payslip(
+    m: Membership,
+    actor: Actor,
+    runId: string,
+    employeeId: string,
+  ) {
+    await this.canReadPayslip(actor, employeeId);
     const result = await this.db.$transaction(async (tx) => {
       const run = await this.run(tx, m, runId);
       if (!['PUBLISHED', 'PAID'].includes(run.status))
@@ -1056,14 +1082,19 @@ export class PayrollExecutionService {
         include: { employee: true },
       });
       if (!row) throw new NotFoundException();
-      this.canReadPayslip(m, employeeId, row.snapshot);
+      await this.canReadPayslip(actor, employeeId, row.snapshot);
       return { data: this.payslipData(row, run) };
     });
     return result;
   }
 
-  async payslipPdf(m: Membership, runId: string, employeeId: string) {
-    this.canReadPayslip(m, employeeId);
+  async payslipPdf(
+    m: Membership,
+    actor: Actor,
+    runId: string,
+    employeeId: string,
+  ) {
+    await this.canReadPayslip(actor, employeeId);
     return this.db.$transaction(async (tx) => {
       const run = await this.run(tx, m, runId);
       if (!['PUBLISHED', 'PAID'].includes(run.status))
@@ -1083,7 +1114,7 @@ export class PayrollExecutionService {
         include: { employee: true },
       });
       if (!row) throw new NotFoundException();
-      this.canReadPayslip(m, employeeId, row.snapshot);
+      await this.canReadPayslip(actor, employeeId, row.snapshot);
       const document = this.payslipData(row, run);
       if (document.payslipSettings?.passwordProtectedPdf)
         fail(

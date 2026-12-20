@@ -48,7 +48,7 @@ export class PayslipController {
     @Param('id', ParseUUIDPipe) id: string,
     @Query() q: PageDto,
   ) {
-    return this.service.payslips(r.membership, id, q);
+    return this.service.payslips(r.membership, r.actor, id, q);
   }
 
   @Get(':id/payslips/:employeeId')
@@ -59,7 +59,7 @@ export class PayslipController {
     @Param('id', ParseUUIDPipe) id: string,
     @Param('employeeId', ParseUUIDPipe) employeeId: string,
   ) {
-    return this.service.payslip(r.membership, id, employeeId);
+    return this.service.payslip(r.membership, r.actor, id, employeeId);
   }
 
   @Get(':id/payslips/:employeeId/pdf')
@@ -76,6 +76,7 @@ export class PayslipController {
   ) {
     const { filename, bytes } = await this.service.payslipPdf(
       r.membership,
+      r.actor,
       id,
       employeeId,
     );
