@@ -11,7 +11,7 @@ import {
   Req,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Permission, TenantRequest } from '../auth/auth.decorators';
+import { ScopedPermission, TenantRequest } from '../auth/auth.decorators';
 import { DecisionDto } from '../common/domain';
 import {
   CommissionRecordDto,
@@ -27,71 +27,75 @@ export class CommissionController {
   constructor(private service: CommissionService) {}
 
   @Get('records/pending')
-  @Permission('commission.approve')
+  @ScopedPermission('commission.approve')
   pendingRecords(
     @Req() r: TenantRequest,
     @Query() q: CommissionRecordQueryDto,
   ) {
-    return this.service.listRecords(r.membership, q, true);
+    return this.service.listRecords(r.membership, r.actor, q, true);
   }
 
   @Get('records')
-  @Permission('commission.view')
+  @ScopedPermission('commission.view')
   records(@Req() r: TenantRequest, @Query() q: CommissionRecordQueryDto) {
-    return this.service.listRecords(r.membership, q);
+    return this.service.listRecords(r.membership, r.actor, q);
   }
 
   @Post('records')
-  @Permission('commission.manage')
+  @ScopedPermission('commission.manage')
   createRecord(@Req() r: TenantRequest, @Body() d: CommissionRecordDto) {
-    return this.service.createRecord(r.membership, d, r.actor);
+    return this.service.createRecord(r.membership, r.actor, d);
   }
 
   @Get('records/:id')
-  @Permission('commission.view', 'commission.approve')
+  @ScopedPermission(
+    'commission.view',
+    'commission.approve',
+    'commission.manage',
+  )
   @ApiOperation({ summary: 'Read an employee commission entry.' })
   recordDetail(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
-    return this.service.record(r.membership, id);
+    return this.service.record(r.membership, r.actor, id);
   }
 
   @Patch('records/:id')
-  @Permission('commission.manage')
+  @ScopedPermission('commission.manage')
   updateRecord(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: UpdateCommissionRecordDto,
   ) {
-    return this.service.updateRecord(r.membership, id, d, r.actor);
+    return this.service.updateRecord(r.membership, r.actor, id, d);
   }
 
   @Delete('records/:id')
-  @Permission('commission.manage')
+  @ScopedPermission('commission.manage')
   deleteRecord(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
-    return this.service.deleteRecord(r.membership, id);
+    return this.service.deleteRecord(r.membership, r.actor, id);
   }
 
   @Post('records/:id/decision')
-  @Permission('commission.approve')
+  @ScopedPermission('commission.approve')
   decideRecord(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: DecisionDto,
   ) {
-    return this.service.decideRecord(r.membership, id, d);
+    return this.service.decideRecord(r.membership, r.actor, id, d);
   }
 
   @Post('records/:id/cancel')
-  @Permission('commission.manage')
+  @ScopedPermission('commission.manage')
   cancelRecord(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
-    return this.service.cancelRecord(r.membership, id);
+    return this.service.cancelRecord(r.membership, r.actor, id);
   }
 }

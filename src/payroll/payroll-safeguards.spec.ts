@@ -249,6 +249,14 @@ describe('commission self-approval', () => {
     await expect(
       new CommissionService(db, {} as any).decideRecord(
         member(['OWNER']),
+        {
+          membershipId: 'membership',
+          companyId: 'company',
+          userId: 'user',
+          employeeId: 'self',
+          isOwner: true,
+          grants: [],
+        },
         'c',
         { decision: 'APPROVE' } as any,
       ),

@@ -5,6 +5,10 @@ import {
 } from '@nestjs/common';
 import { Membership, Prisma } from '@prisma/client';
 import { Database } from '../database.module';
+import { Actor } from '../auth/access';
+import { AccessService } from '../auth/access.service';
+import { PermissionKey } from '../auth/permissions';
+import { notifyApproversInTransaction } from '../notifications/notifications.service';
 import {
   audit,
   dateOnly,
@@ -13,8 +17,6 @@ import {
   decisionComment,
   fail,
   forbidSelfPayChange,
-  SelfPayActor,
-  privileged,
 } from '../common/domain';
 import { paginated } from '../common/page.dto';
 import { NumberingService } from '../numbering/numbering.service';
@@ -39,7 +41,21 @@ export class CommissionService {
   constructor(
     private db: Database,
     private numbering: NumberingService,
+    private access: AccessService = new AccessService(db),
   ) {}
+
+  /** 404 unless one of the permissions reaches the employee. */
+  private async reach(
+    actor: Actor,
+    employeeId: string,
+    permissions: readonly PermissionKey[],
+    client: Prisma.TransactionClient | Database = this.db,
+  ) {
+    for (const permission of permissions)
+      if (await this.access.canFor(actor, permission, employeeId, client))
+        return;
+    throw new NotFoundException();
+  }
 
   private recordInclude = {
     employee: {
@@ -133,16 +149,29 @@ export class CommissionService {
       );
   }
 
+  /** Active employee that the caller's commission.manage reaches. */
   private async resolveEmployee(
     tx: Prisma.TransactionClient,
     m: Membership,
+    actor: Actor,
     employeeId: string,
   ) {
     const employee = await tx.employee.findFirst({
       where: { companyId: m.companyId, id: employeeId, active: true },
-      select: { id: true, employeeNo: true, name: true },
+      select: {
+        id: true,
+        employeeNo: true,
+        name: true,
+        managerId: true,
+        departmentId: true,
+        locationId: true,
+      },
     });
-    if (!employee) throw new NotFoundException('Active employee not found.');
+    if (
+      !employee ||
+      !(await this.access.canFor(actor, 'commission.manage', employee.id, tx))
+    )
+      throw new NotFoundException('Active employee not found.');
     return employee;
   }
 
@@ -227,15 +256,24 @@ export class CommissionService {
     };
   }
 
-  async createRecord(
-    m: Membership,
-    d: CommissionRecordDto,
-    actor?: SelfPayActor,
-  ) {
+  /**
+   * Approved at once when the creator may approve commissions for this
+   * employee (and it is not their own); otherwise everyone whose
+   * commission.approve reaches the employee is notified.
+   */
+  async createRecord(m: Membership, actor: Actor, d: CommissionRecordDto) {
     return this.db.$transaction(
       async (tx) => {
-        const employee = await this.resolveEmployee(tx, m, d.employeeId);
+        const employee = await this.resolveEmployee(tx, m, actor, d.employeeId);
         forbidSelfPayChange(m, employee.id, actor);
+        const autoApprove =
+          employee.id !== actor.employeeId &&
+          (await this.access.canFor(
+            actor,
+            'commission.approve',
+            employee.id,
+            tx,
+          ));
         const values = this.normalize(d);
         const code = await this.generateCode(
           tx,
@@ -249,12 +287,46 @@ export class CommissionService {
             employeeId: employee.id,
             code,
             ...values,
-            status: 'PENDING',
+            status: autoApprove ? 'APPROVED' : 'PENDING',
             createdBy: m.userId,
+            ...(autoApprove
+              ? {
+                  approvedBy: m.userId,
+                  approvedAt: new Date(),
+                  approvalComment:
+                    'Auto-approved: created by someone who may approve commissions for this employee.',
+                }
+              : {}),
           },
           include: this.recordInclude,
         });
-        await audit(tx, m, 'COMMISSION_CREATED', data.id);
+        await audit(
+          tx,
+          m,
+          autoApprove ? 'COMMISSION_AUTO_APPROVED' : 'COMMISSION_CREATED',
+          data.id,
+        );
+        if (!autoApprove) {
+          const approvers = await this.access.holders(
+            m.companyId,
+            'commission.approve',
+            employee,
+            tx,
+          );
+          await notifyApproversInTransaction(tx, {
+            companyId: m.companyId,
+            userIds: approvers
+              .filter((approver) => approver.userId !== m.userId)
+              .map((approver) => approver.userId),
+            kind: 'COMMISSION_APPROVAL_REQUIRED',
+            title: 'Commission approval required',
+            message: 'A commission record is waiting for your review.',
+            dedupeKey: `COMMISSION_APPROVAL_REQUIRED:${data.id}`,
+            sourceType: 'COMMISSION',
+            sourceId: data.id,
+            payload: { status: 'PENDING', commissionId: data.id },
+          });
+        }
         return { data: await this.serializeOne(tx, data) };
       },
       { isolationLevel: 'Serializable' },
@@ -263,9 +335,9 @@ export class CommissionService {
 
   async updateRecord(
     m: Membership,
+    actor: Actor,
     id: string,
     d: UpdateCommissionRecordDto,
-    actor?: SelfPayActor,
   ) {
     return this.db.$transaction(
       async (tx) => {
@@ -273,6 +345,7 @@ export class CommissionService {
           where: { companyId_id: { companyId: m.companyId, id } },
         });
         if (!current) throw new NotFoundException();
+        await this.reach(actor, current.employeeId, ['commission.manage'], tx);
         if (current.status !== 'PENDING')
           fail('INVALID_STATE', 'Only pending commissions can be edited.', 409);
         forbidSelfPayChange(m, current.employeeId, actor);
@@ -280,6 +353,7 @@ export class CommissionService {
         const employee = await this.resolveEmployee(
           tx,
           m,
+          actor,
           d.employeeId ?? current.employeeId,
         );
         forbidSelfPayChange(m, employee.id, actor);
@@ -312,13 +386,14 @@ export class CommissionService {
     );
   }
 
-  async deleteRecord(m: Membership, id: string) {
+  async deleteRecord(m: Membership, actor: Actor, id: string) {
     return this.db.$transaction(
       async (tx) => {
         const current = await tx.employeeCommission.findUnique({
           where: { companyId_id: { companyId: m.companyId, id } },
         });
         if (!current) throw new NotFoundException();
+        await this.reach(actor, current.employeeId, ['commission.manage'], tx);
         if (current.status !== 'PENDING')
           fail(
             'INVALID_STATE',
@@ -335,26 +410,49 @@ export class CommissionService {
     );
   }
 
-  async record(m: Membership, id: string) {
+  async record(m: Membership, actor: Actor, id: string) {
     const row = await this.db.employeeCommission.findUnique({
       where: { companyId_id: { companyId: m.companyId, id } },
       include: this.recordInclude,
     });
     if (!row) throw new NotFoundException();
+    await this.reach(actor, row.employeeId, [
+      'commission.view',
+      'commission.approve',
+      'commission.manage',
+    ]);
     return { data: await this.serializeOne(this.db, row) };
   }
 
+  /**
+   * All records of employees commission.view reaches, or with `pending`, the
+   * pending records the caller's commission.approve reaches (never their own).
+   */
   async listRecords(
     m: Membership,
+    actor: Actor,
     q: CommissionRecordQueryDto,
     pending = false,
   ) {
-    if (!privileged(m, ['OWNER', 'HR', 'FINANCE']))
-      return paginated([], 0, q, { summary: { statusCounts: {} } });
     if (q.from && q.to && q.to < q.from)
       fail('INVALID_RANGE', 'End date precedes start date.', 400);
+    const scope: Prisma.EmployeeCommissionWhereInput = pending
+      ? {
+          employee: {
+            is: await this.access.employeeWhere(actor, 'commission.approve'),
+          },
+          ...(actor.employeeId
+            ? { NOT: { employeeId: actor.employeeId } }
+            : {}),
+        }
+      : {
+          employee: {
+            is: await this.access.employeeWhere(actor, 'commission.view'),
+          },
+        };
 
     const baseWhere: Prisma.EmployeeCommissionWhereInput = {
+      AND: [scope],
       companyId: m.companyId,
       employeeId: q.employeeId,
       paymentMode: q.paymentMode,
@@ -417,7 +515,8 @@ export class CommissionService {
     });
   }
 
-  async decideRecord(m: Membership, id: string, d: DecisionDto) {
+  /** Anyone whose commission.approve reaches the employee decides; never their own. */
+  async decideRecord(m: Membership, actor: Actor, id: string, d: DecisionDto) {
     decisionComment(d);
     return this.db.$transaction(
       async (tx) => {
@@ -425,15 +524,33 @@ export class CommissionService {
           where: { companyId_id: { companyId: m.companyId, id } },
         });
         if (!row) throw new NotFoundException();
+        if (row.employeeId === actor.employeeId)
+          throw new ForbiddenException(
+            'You cannot approve your own commission.',
+          );
+        if (
+          !(await this.access.canFor(
+            actor,
+            'commission.approve',
+            row.employeeId,
+            tx,
+          ))
+        ) {
+          await this.reach(
+            actor,
+            row.employeeId,
+            ['commission.view', 'commission.manage'],
+            tx,
+          );
+          throw new ForbiddenException(
+            'You cannot approve commissions for this employee.',
+          );
+        }
         if (row.status !== 'PENDING')
           fail(
             'INVALID_STATE',
             'Commission record is not awaiting approval.',
             409,
-          );
-        if (row.employeeId === m.employeeId)
-          throw new ForbiddenException(
-            'You cannot approve your own commission.',
           );
         const status = d.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
         const data = await tx.employeeCommission.update({
@@ -453,13 +570,14 @@ export class CommissionService {
     );
   }
 
-  async cancelRecord(m: Membership, id: string) {
+  async cancelRecord(m: Membership, actor: Actor, id: string) {
     return this.db.$transaction(
       async (tx) => {
         const row = await tx.employeeCommission.findUnique({
           where: { companyId_id: { companyId: m.companyId, id } },
         });
         if (!row) throw new NotFoundException();
+        await this.reach(actor, row.employeeId, ['commission.manage'], tx);
         if (!['PENDING', 'APPROVED'].includes(row.status))
           fail(
             'INVALID_STATE',
