@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  NotFoundException,
   Param,
   ParseUUIDPipe,
   Post,
@@ -10,11 +11,11 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import {
-  Permission,
   ScopedPermission,
   OwnPermission,
   TenantRequest,
 } from '../auth/auth.decorators';
+import { AccessService } from '../auth/access.service';
 import { DateRangeDto } from '../workforce/workforce.dto';
 import {
   AttendanceAdjustmentDto,
@@ -35,6 +36,7 @@ export class AttendanceController {
   constructor(
     private service: AttendanceService,
     private adjustments: AttendanceAdjustmentsService,
+    private access: AccessService,
   ) {}
   @OwnPermission('attendance.clock')
   @Post('clock-in')
@@ -62,25 +64,41 @@ export class AttendanceController {
     return this.service.calendar(r.membership, q);
   }
   @Get('employees/:employeeId/calendar')
-  @Permission('attendance.view')
-  employeeCalendar(
+  @ScopedPermission('attendance.view')
+  async employeeCalendar(
     @Req() r: TenantRequest,
     @Param('employeeId', ParseUUIDPipe) employeeId: string,
     @Query() q: AttendanceCalendarQueryDto,
   ) {
+    if (
+      employeeId !== r.actor.employeeId &&
+      !(await this.access.canFor(r.actor, 'attendance.view', employeeId))
+    )
+      throw new NotFoundException('Active employee not found.');
     return this.service.employeeCalendar(r.membership, employeeId, q);
   }
-  @Get('calendar') @Permission('attendance.view') calendar(
+  @Get('calendar') @ScopedPermission('attendance.view') async calendar(
     @Req() r: TenantRequest,
     @Query() q: AttendanceCalendarQueryDto,
   ) {
-    return this.service.calendar(r.membership, q, true);
+    return this.service.calendar(
+      r.membership,
+      q,
+      true,
+      undefined,
+      await this.access.employeeWhere(r.actor, 'attendance.view'),
+    );
   }
-  @Get() @Permission('attendance.view') all(
+  @Get() @ScopedPermission('attendance.view') async all(
     @Req() r: TenantRequest,
     @Query() q: DateRangeDto,
   ) {
-    return this.service.history(r.membership, q, true);
+    return this.service.history(
+      r.membership,
+      q,
+      true,
+      await this.access.employeeWhere(r.actor, 'attendance.view'),
+    );
   }
 
   @OwnPermission('attendance.adjustment.apply')
@@ -107,16 +125,16 @@ export class AttendanceController {
     @Req() r: TenantRequest,
     @Query() q: AttendanceAdjustmentQueryDto,
   ) {
-    return this.adjustments.pending(r.membership, q);
+    return this.adjustments.pending(r.membership, r.actor, q);
   }
 
   @Get('adjustments')
-  @Permission('attendance.view', 'attendance.adjustment.approve')
+  @ScopedPermission('attendance.view', 'attendance.adjustment.approve')
   allAdjustments(
     @Req() r: TenantRequest,
     @Query() q: AttendanceAdjustmentQueryDto,
   ) {
-    return this.adjustments.list(r.membership, q);
+    return this.adjustments.listReachable(r.membership, r.actor, q);
   }
 
   @ScopedPermission(
@@ -129,7 +147,7 @@ export class AttendanceController {
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
-    return this.adjustments.detail(r.membership, id);
+    return this.adjustments.detail(r.membership, r.actor, id);
   }
 
   @ScopedPermission('attendance.adjustment.approve')
@@ -139,15 +157,15 @@ export class AttendanceController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: DecisionDto,
   ) {
-    return this.adjustments.decide(r.membership, id, d);
+    return this.adjustments.decide(r.membership, r.actor, id, d);
   }
 
   @Post('adjustments/correct')
-  @Permission('attendance.correct')
+  @ScopedPermission('attendance.correct')
   correctAdjustment(
     @Req() r: TenantRequest,
     @Body() d: AttendanceCorrectionDto,
   ) {
-    return this.adjustments.correct(r.membership, d);
+    return this.adjustments.correct(r.membership, r.actor, d);
   }
 }

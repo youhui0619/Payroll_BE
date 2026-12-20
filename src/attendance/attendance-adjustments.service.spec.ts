@@ -9,9 +9,24 @@ const owner = {
   roles: ['OWNER'],
 } as Membership;
 
+const actorOf = (m: Membership, isOwner: boolean, grants: any[] = []) => ({
+  membershipId: m.id,
+  companyId: m.companyId,
+  userId: m.userId,
+  employeeId: m.employeeId,
+  isOwner,
+  grants,
+});
+const ownerActor = actorOf(owner, true);
+
 function database() {
   const db: any = {
-    employee: { findFirst: jest.fn(), findUnique: jest.fn() },
+    employee: {
+      findFirst: jest.fn(),
+      findUnique: jest.fn(),
+      count: jest.fn(),
+    },
+    department: { findMany: jest.fn().mockResolvedValue([]) },
     payrollRun: { findFirst: jest.fn() },
     attendanceAdjustment: {
       findUnique: jest.fn(),
@@ -20,7 +35,10 @@ function database() {
       update: jest.fn(),
       findUniqueOrThrow: jest.fn(),
     },
-    membership: { findFirst: jest.fn() },
+    membership: {
+      findFirst: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     attendanceAdjustmentEvent: { create: jest.fn() },
     attendanceSession: {
       findFirst: jest.fn(),
@@ -36,7 +54,7 @@ function database() {
 }
 
 describe('attendance adjustments', () => {
-  it('creates an idempotent employee request with the manager approval stage', async () => {
+  it('creates an idempotent employee request awaiting a single approval', async () => {
     const db = database();
     const employeeMember = {
       ...owner,
@@ -72,7 +90,7 @@ describe('attendance adjustments', () => {
     });
   });
 
-  it('moves a manager approval to HR without applying the attendance yet', async () => {
+  it('lets a manager whose approval reaches the employee approve in one step', async () => {
     const db = database();
     const manager = {
       ...owner,
@@ -93,18 +111,32 @@ describe('attendance adjustments', () => {
       employee: { id: 'employee', managerId: 'manager' },
     });
     db.payrollRun.findFirst.mockResolvedValue(null);
-    db.attendanceAdjustment.update.mockResolvedValue({
+    db.employee.count.mockResolvedValue(1);
+    db.employee.findUnique.mockResolvedValue({ scheduleId: null });
+    db.attendanceSession.findFirst.mockResolvedValue(null);
+    db.attendanceSession.create.mockResolvedValue({ id: 'session' });
+    db.attendanceAdjustment.update.mockImplementation(({ data }: any) => ({
       id: 'adjustment',
-      status: RequestStatus.PENDING,
-      approvalStage: 'HR',
-    });
+      ...data,
+    }));
     const result = await new AttendanceAdjustmentsService(db).decide(
       manager,
+      actorOf(manager, false, [
+        {
+          permission: 'attendance.adjustment.approve',
+          scope: 'DIRECT_REPORTS',
+          locationIds: [],
+          departmentIds: [],
+        },
+      ]),
       'adjustment',
       { decision: 'APPROVE' },
     );
-    expect(result.data.status).toBe(RequestStatus.PENDING);
-    expect(db.attendanceSession.create).not.toHaveBeenCalled();
+    expect(result.data).toMatchObject({
+      status: RequestStatus.APPROVED,
+      approvalStage: null,
+    });
+    expect(db.attendanceSession.create).toHaveBeenCalled();
   });
 
   it('applies an HR approval and creates a missing attendance session', async () => {
@@ -131,6 +163,7 @@ describe('attendance adjustments', () => {
     });
     const result = await new AttendanceAdjustmentsService(db).decide(
       owner,
+      ownerActor,
       'adjustment',
       { decision: 'APPROVE' },
     );

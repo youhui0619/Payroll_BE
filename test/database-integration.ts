@@ -327,6 +327,53 @@ async function main() {
       2,
     );
     console.log('PASS employee lifecycle transitions, locks and audit');
+    const accessGrant = (
+      permission: PermissionKey,
+      scope: Grant['scope'] = 'OWN',
+    ): Grant => ({ permission, scope, locationIds: [], departmentIds: [] });
+    const ownerActor: Actor = {
+      membershipId: member.id,
+      companyId: company.id,
+      userId: user.id,
+      employeeId: null,
+      isOwner: true,
+      grants: [],
+    };
+    const memberActor: Actor = {
+      ...ownerActor,
+      employeeId: employee.id,
+      isOwner: false,
+      grants: [
+        accessGrant('claim.apply'),
+        accessGrant('claim.view'),
+        accessGrant('leave.apply'),
+        accessGrant('leave.view'),
+      ],
+    };
+    const managerActor: Actor = {
+      membershipId: managerMember.id,
+      companyId: company.id,
+      userId: managerUser.id,
+      employeeId: manager.id,
+      isOwner: false,
+      grants: [
+        accessGrant('claim.approve', 'DIRECT_REPORTS'),
+        accessGrant('leave.approve', 'DIRECT_REPORTS'),
+        accessGrant('attendance.adjustment.approve', 'DIRECT_REPORTS'),
+      ],
+    };
+    // The manager approves through the starter line_manager role.
+    await provisionStarterRoles(db as never, company.id);
+    const lineManager = await db.role.findFirstOrThrow({
+      where: { companyId: company.id, key: 'line_manager' },
+    });
+    await db.membershipRole.create({
+      data: {
+        companyId: company.id,
+        membershipId: managerMember.id,
+        roleId: lineManager.id,
+      },
+    });
     const attendanceAdjustments = new AttendanceAdjustmentsService(
       db as Database,
     );
@@ -338,19 +385,20 @@ async function main() {
       reason: 'Forgot to clock in and out',
     });
     assert.equal(adjustment.data.status, 'PENDING');
+    // One approval step: the line manager's decision is final.
     const managerDecision = await attendanceAdjustments.decide(
       managerMember,
+      managerActor,
       adjustment.data.id,
       { decision: 'APPROVE' },
     );
-    assert.equal(managerDecision.data.status, 'PENDING');
-    assert.equal(managerDecision.data.approvalStage, 'HR');
-    const hrDecision = await attendanceAdjustments.decide(
-      owner,
-      adjustment.data.id,
-      { decision: 'APPROVE' },
+    assert.equal(managerDecision.data.status, 'APPROVED');
+    assert.equal(managerDecision.data.approvalStage, null);
+    await assert.rejects(() =>
+      attendanceAdjustments.decide(owner, ownerActor, adjustment.data.id, {
+        decision: 'APPROVE',
+      }),
     );
-    assert.equal(hrDecision.data.status, 'APPROVED');
     assert.equal(
       await db.attendanceSession.count({
         where: {
@@ -369,14 +417,18 @@ async function main() {
       reason: 'retry',
     });
     assert.equal(replayAdjustment.idempotent, true);
-    const directCorrection = await attendanceAdjustments.correct(owner, {
-      idempotencyKey: randomUUID(),
-      employeeId: employee.id,
-      date: '2026-11-25',
-      requestedClockIn: '2026-11-25T08:30:00.000Z',
-      requestedClockOut: '2026-11-25T17:30:00.000Z',
-      reason: 'HR corrected the submitted attendance after review',
-    });
+    const directCorrection = await attendanceAdjustments.correct(
+      owner,
+      ownerActor,
+      {
+        idempotencyKey: randomUUID(),
+        employeeId: employee.id,
+        date: '2026-11-25',
+        requestedClockIn: '2026-11-25T08:30:00.000Z',
+        requestedClockOut: '2026-11-25T17:30:00.000Z',
+        reason: 'HR corrected the submitted attendance after review',
+      },
+    );
     assert.equal(directCorrection.data.status, 'APPROVED');
     console.log(
       'PASS attendance adjustment manager/HR workflow, idempotency and direct correction',
@@ -520,52 +572,6 @@ async function main() {
     assert.ok(calendarEmployee.summary.presentDays >= 1);
     console.log('PASS concurrent clocking and idempotency');
     const leave = new LeaveService(db as Database);
-    const accessGrant = (
-      permission: PermissionKey,
-      scope: Grant['scope'] = 'OWN',
-    ): Grant => ({ permission, scope, locationIds: [], departmentIds: [] });
-    const ownerActor: Actor = {
-      membershipId: member.id,
-      companyId: company.id,
-      userId: user.id,
-      employeeId: null,
-      isOwner: true,
-      grants: [],
-    };
-    const memberActor: Actor = {
-      ...ownerActor,
-      employeeId: employee.id,
-      isOwner: false,
-      grants: [
-        accessGrant('claim.apply'),
-        accessGrant('claim.view'),
-        accessGrant('leave.apply'),
-        accessGrant('leave.view'),
-      ],
-    };
-    const managerActor: Actor = {
-      membershipId: managerMember.id,
-      companyId: company.id,
-      userId: managerUser.id,
-      employeeId: manager.id,
-      isOwner: false,
-      grants: [
-        accessGrant('claim.approve', 'DIRECT_REPORTS'),
-        accessGrant('leave.approve', 'DIRECT_REPORTS'),
-      ],
-    };
-    // The manager approves through the starter line_manager role.
-    await provisionStarterRoles(db as never, company.id);
-    const lineManager = await db.role.findFirstOrThrow({
-      where: { companyId: company.id, key: 'line_manager' },
-    });
-    await db.membershipRole.create({
-      data: {
-        companyId: company.id,
-        membershipId: managerMember.id,
-        roleId: lineManager.id,
-      },
-    });
     const policy = (
       await leave.createPolicy(owner, {
         code: 'AL',

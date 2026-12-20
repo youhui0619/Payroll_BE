@@ -5,12 +5,15 @@ import {
 } from '@nestjs/common';
 import { Membership, Prisma, RequestStatus } from '@prisma/client';
 import { Database } from '../database.module';
+import { Actor } from '../auth/access';
+import { AccessService } from '../auth/access.service';
+import { PermissionKey } from '../auth/permissions';
+import { notifyApproversInTransaction } from '../notifications/notifications.service';
 import {
   audit,
   dateOnly,
   decisionComment,
   fail,
-  privileged,
   selfEmployee,
 } from '../common/domain';
 import { paginated } from '../common/page.dto';
@@ -29,7 +32,24 @@ const parseDateTime = (value?: string) =>
 
 @Injectable()
 export class AttendanceAdjustmentsService {
-  constructor(private db: Database) {}
+  constructor(
+    private db: Database,
+    private access: AccessService = new AccessService(db),
+  ) {}
+
+  /** Your own record, or an employee that any of the permissions reaches. */
+  private async reaches(
+    actor: Actor,
+    employeeId: string,
+    permissions: readonly PermissionKey[],
+    client: Prisma.TransactionClient | Database = this.db,
+  ) {
+    if (actor.employeeId === employeeId) return true;
+    for (const permission of permissions)
+      if (await this.access.canFor(actor, permission, employeeId, client))
+        return true;
+    return false;
+  }
 
   private validateTimes(dto: AttendanceAdjustmentDto) {
     if (!dto.requestedClockIn && !dto.requestedClockOut)
@@ -193,6 +213,7 @@ export class AttendanceAdjustmentsService {
     return session;
   }
 
+  /** Requests a correction to your own attendance; everyone whose attendance.adjustment.approve reaches you is notified. */
   async create(m: Membership, dto: AttendanceAdjustmentDto) {
     const { clockIn, clockOut } = this.validateTimes(dto);
     const date = dateOnly(dto.date);
@@ -221,17 +242,6 @@ export class AttendanceAdjustmentsService {
         }))
       )
         throw new NotFoundException('Attendance session not found.');
-      const approvalStage = employee.managerId ? 'MANAGER' : 'HR';
-      const pendingApproverMembership = employee.managerId
-        ? await tx.membership.findFirst({
-            where: {
-              companyId: m.companyId,
-              employeeId: employee.managerId,
-              active: true,
-            },
-            select: { id: true },
-          })
-        : null;
       const status = RequestStatus.PENDING;
       const adjustment = await tx.attendanceAdjustment.create({
         data: {
@@ -244,8 +254,8 @@ export class AttendanceAdjustmentsService {
           requestedClockOut: clockOut,
           reason: dto.reason.trim(),
           status,
-          approvalStage,
-          pendingApproverMembershipId: pendingApproverMembership?.id ?? null,
+          approvalStage: null,
+          pendingApproverMembershipId: null,
           submittedAt: new Date(),
         },
       });
@@ -263,20 +273,39 @@ export class AttendanceAdjustmentsService {
         date: dto.date,
         status,
       });
+      const approvers = await this.access.holders(
+        m.companyId,
+        'attendance.adjustment.approve',
+        employee,
+        tx,
+      );
+      await notifyApproversInTransaction(tx, {
+        companyId: m.companyId,
+        userIds: approvers.map((approver) => approver.userId),
+        kind: 'ATTENDANCE_ADJUSTMENT_APPROVAL_REQUIRED',
+        title: 'Attendance adjustment approval required',
+        message: 'An attendance adjustment is waiting for your review.',
+        dedupeKey: `ATTENDANCE_ADJUSTMENT_APPROVAL_REQUIRED:${adjustment.id}`,
+        sourceType: 'ATTENDANCE_ADJUSTMENT',
+        sourceId: adjustment.id,
+        payload: { status, adjustmentId: adjustment.id },
+      });
       return { data: adjustment, idempotent: false };
     }, serializable);
   }
 
+  /** `scope` limits the result, e.g. to employees a permission reaches. */
   async list(
     m: Membership,
     q: AttendanceAdjustmentQueryDto,
     own = false,
     pending = false,
-    pendingScope: Prisma.AttendanceAdjustmentWhereInput = {},
+    scope: Prisma.AttendanceAdjustmentWhereInput = {},
   ) {
     if (own && !m.employeeId)
       throw new NotFoundException('No employee linked.');
     const where: Prisma.AttendanceAdjustmentWhereInput = {
+      AND: [scope],
       companyId: m.companyId,
       ...(own ? { employeeId: m.employeeId! } : {}),
       ...(q.employeeId ? { employeeId: q.employeeId } : {}),
@@ -285,7 +314,6 @@ export class AttendanceAdjustmentsService {
             status: {
               in: [RequestStatus.PENDING],
             },
-            ...pendingScope,
           }
         : q.status
           ? { status: q.status }
@@ -317,18 +345,35 @@ export class AttendanceAdjustmentsService {
     return paginated(rows, total, q);
   }
 
-  async pending(m: Membership, q: AttendanceAdjustmentQueryDto) {
-    if (privileged(m, ['OWNER'])) return this.list(m, q, false, true);
-    if (privileged(m, ['HR', 'FINANCE']))
-      return this.list(m, q, false, true, { approvalStage: 'HR' });
-    if (!m.employeeId) return paginated([], 0, q);
-    return this.list(m, q, false, true, {
-      approvalStage: 'MANAGER',
-      employee: { managerId: m.employeeId },
+  /** Adjustments of employees attendance.view or attendance.adjustment.approve reaches. */
+  async listReachable(
+    m: Membership,
+    actor: Actor,
+    q: AttendanceAdjustmentQueryDto,
+  ) {
+    const [view, approve] = await Promise.all([
+      this.access.employeeWhere(actor, 'attendance.view'),
+      this.access.employeeWhere(actor, 'attendance.adjustment.approve'),
+    ]);
+    return this.list(m, q, false, false, {
+      OR: [{ employee: { is: view } }, { employee: { is: approve } }],
     });
   }
 
-  async detail(m: Membership, id: string) {
+  /** Pending adjustments the caller's attendance.adjustment.approve reaches, never their own. */
+  async pending(m: Membership, actor: Actor, q: AttendanceAdjustmentQueryDto) {
+    return this.list(m, q, false, true, {
+      employee: {
+        is: await this.access.employeeWhere(
+          actor,
+          'attendance.adjustment.approve',
+        ),
+      },
+      ...(actor.employeeId ? { NOT: { employeeId: actor.employeeId } } : {}),
+    });
+  }
+
+  async detail(m: Membership, actor: Actor, id: string) {
     const row = await this.db.attendanceAdjustment.findFirst({
       where: { companyId: m.companyId, id },
       include: {
@@ -338,18 +383,21 @@ export class AttendanceAdjustmentsService {
         events: { orderBy: { createdAt: 'asc' } },
       },
     });
-    if (!row) throw new NotFoundException('Attendance adjustment not found.');
     if (
-      !privileged(m, ['OWNER', 'HR', 'FINANCE']) &&
-      m.employeeId !== row.employeeId &&
-      m.employeeId !== row.employee.managerId
+      !row ||
+      !(await this.reaches(actor, row.employeeId, [
+        'attendance.view',
+        'attendance.adjustment.approve',
+      ]))
     )
-      throw new ForbiddenException();
+      throw new NotFoundException('Attendance adjustment not found.');
     return { data: row };
   }
 
+  /** Single step: anyone whose attendance.adjustment.approve reaches the employee decides; never their own. */
   async decide(
     m: Membership,
+    actor: Actor,
     id: string,
     d: { decision: 'APPROVE' | 'REJECT'; comment?: string },
   ) {
@@ -360,28 +408,25 @@ export class AttendanceAdjustmentsService {
         include: { employee: { select: { id: true, managerId: true } } },
       });
       if (!row) throw new NotFoundException('Attendance adjustment not found.');
-      const admin = privileged(m, ['OWNER', 'HR', 'FINANCE']);
-      const manager =
-        m.employeeId !== null && m.employeeId === row.employee.managerId;
-      if (row.status !== RequestStatus.PENDING) {
-        fail(
-          'INVALID_ATTENDANCE_ADJUSTMENT_STATE',
-          'Only pending attendance adjustments can be decided.',
-          409,
+      if (row.employeeId === actor.employeeId)
+        throw new ForbiddenException(
+          'You cannot approve your own attendance adjustment.',
         );
-      }
-      if (row.approvalStage === 'MANAGER') {
-        if (!manager && !privileged(m, ['OWNER']))
-          throw new ForbiddenException();
-        if (admin && !manager && d.decision === 'APPROVE' && !d.comment?.trim())
-          fail(
-            'COMMENT_REQUIRED',
-            'HR direct correction requires a reason.',
-            400,
+      if (
+        !(await this.access.canFor(
+          actor,
+          'attendance.adjustment.approve',
+          row.employeeId,
+          tx,
+        ))
+      ) {
+        if (await this.reaches(actor, row.employeeId, ['attendance.view'], tx))
+          throw new ForbiddenException(
+            'You cannot approve attendance adjustments for this employee.',
           );
-      } else if (row.approvalStage === 'HR') {
-        if (!admin) throw new ForbiddenException();
-      } else {
+        throw new NotFoundException('Attendance adjustment not found.');
+      }
+      if (row.status !== RequestStatus.PENDING) {
         fail(
           'INVALID_ATTENDANCE_ADJUSTMENT_STATE',
           'Only pending attendance adjustments can be decided.',
@@ -392,17 +437,13 @@ export class AttendanceAdjustmentsService {
       const nextStatus =
         d.decision === 'REJECT'
           ? RequestStatus.REJECTED
-          : row.approvalStage === 'MANAGER' && manager
-            ? RequestStatus.PENDING
-            : RequestStatus.APPROVED;
-      const nextStage =
-        nextStatus === RequestStatus.PENDING ? ('HR' as const) : null;
+          : RequestStatus.APPROVED;
       if (nextStatus === RequestStatus.APPROVED) await this.apply(tx, row);
       const updated = await tx.attendanceAdjustment.update({
         where: { id: row.id },
         data: {
           status: nextStatus,
-          approvalStage: nextStage,
+          approvalStage: null,
           pendingApproverMembershipId: null,
         },
       });
@@ -425,7 +466,8 @@ export class AttendanceAdjustmentsService {
     }, serializable);
   }
 
-  async correct(m: Membership, dto: AttendanceCorrectionDto) {
+  /** Direct correction; needs attendance.correct over the employee. */
+  async correct(m: Membership, actor: Actor, dto: AttendanceCorrectionDto) {
     const { clockIn, clockOut } = this.validateTimes(dto);
     const date = dateOnly(dto.date);
     return this.db.$transaction(async (tx) => {
@@ -442,7 +484,16 @@ export class AttendanceAdjustmentsService {
         where: { companyId: m.companyId, id: dto.employeeId },
         select: { id: true },
       });
-      if (!employee) throw new NotFoundException('Employee not found.');
+      if (
+        !employee ||
+        !(await this.access.canFor(
+          actor,
+          'attendance.correct',
+          employee.id,
+          tx,
+        ))
+      )
+        throw new NotFoundException('Employee not found.');
       if (
         dto.attendanceSessionId &&
         !(await tx.attendanceSession.findFirst({
