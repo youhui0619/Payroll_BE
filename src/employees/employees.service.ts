@@ -390,11 +390,9 @@ export class EmployeesService {
         }),
       ),
     );
-    const statusCounts = Object.fromEntries(
-      EMPLOYMENT_STATUS_VALUES.map((status, index) => [
-        status,
-        statusCountValues[index],
-      ]),
+    const statusCounts = makeStatusCounts(
+      EMPLOYMENT_STATUS_VALUES,
+      statusCountValues,
     );
     return paginated(
       rows.map((row) => this.employeePresentation(row)),
