@@ -12,7 +12,19 @@ describe('AuthController', () => {
     },
   };
   const jwt = { signAsync: jest.fn() };
-  const controller = new AuthController(db as any, jwt as any, {} as any);
+  const summary = {
+    isOwner: true,
+    roles: [],
+    extraPermissions: [],
+    permissions: [],
+  };
+  const access = { summary: jest.fn().mockResolvedValue(summary) };
+  const controller = new AuthController(
+    db as any,
+    jwt as any,
+    {} as any,
+    access as any,
+  );
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -34,7 +46,7 @@ describe('AuthController', () => {
         companyId: 'company',
         userId: 'user',
         employeeId: 'employee',
-        roles: ['OWNER'],
+        isOwner: true,
         active: true,
         employee: { name: 'Linked Employee' },
       },
@@ -56,10 +68,10 @@ describe('AuthController', () => {
           id: 'user',
           name: 'Owner User',
           email: 'owner@example.com',
-          roles: ['OWNER'],
           companyId: 'company',
           membershipId: 'membership',
           employeeId: 'employee',
+          ...summary,
         },
       },
     });
@@ -81,7 +93,7 @@ describe('AuthController', () => {
         companyId: 'company',
         userId: 'user',
         employeeId: 'employee',
-        roles: ['EMPLOYEE'],
+        isOwner: false,
         active: true,
         employee: { name: 'Employee One' },
       },
@@ -97,7 +109,8 @@ describe('AuthController', () => {
     expect(result.data.user).toMatchObject({
       id: 'user',
       name: 'Employee One',
-      roles: ['EMPLOYEE'],
+      isOwner: true,
     });
+    expect(access.summary).toHaveBeenCalledWith('membership');
   });
 });

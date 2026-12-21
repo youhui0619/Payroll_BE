@@ -5,6 +5,10 @@ import {
 } from '@nestjs/common';
 import { Membership, Prisma, RequestStatus } from '@prisma/client';
 import { Database } from '../database.module';
+import { Actor } from '../auth/access';
+import { AccessService } from '../auth/access.service';
+import { PermissionKey } from '../auth/permissions';
+import { notifyApproversInTransaction } from '../notifications/notifications.service';
 import { paginated } from '../common/page.dto';
 import { makeStatusCounts } from '../common/status-summary';
 import {
@@ -14,7 +18,6 @@ import {
   DecisionDto,
   decisionComment,
   fail,
-  privileged,
   selfEmployee,
 } from '../common/domain';
 import {
@@ -89,79 +92,73 @@ function rangesOverlap(
 
 @Injectable()
 export class OvertimeService {
-  constructor(private db: Database) {}
+  constructor(
+    private db: Database,
+    private access: AccessService = new AccessService(db),
+  ) {}
 
+  /** Own overtime, or overtime of employees that any of the permissions reaches. */
+  private async reaches(
+    actor: Actor,
+    employeeId: string,
+    permissions: readonly PermissionKey[],
+    client: Prisma.TransactionClient | Database = this.db,
+  ) {
+    if (actor.employeeId === employeeId) return true;
+    for (const permission of permissions)
+      if (await this.access.canFor(actor, permission, employeeId, client))
+        return true;
+    return false;
+  }
+
+  /**
+   * Approved at once when the submitter holds overtime.skip_approval for this
+   * employee (and it is not their own); otherwise pending for anyone whose
+   * overtime.approve reaches the employee.
+   */
   private async approvalData(
     tx: Prisma.TransactionClient,
     m: Membership,
-    employee: { id: string; managerId: string | null },
+    actor: Actor,
+    employee: { id: string },
   ) {
-    const manager = employee.managerId
-      ? await tx.employee.findFirst({
-          where: {
-            companyId: m.companyId,
-            id: employee.managerId,
-            active: true,
-          },
-          select: { id: true },
-        })
-      : null;
     const submittedAt = new Date();
-
-    if (manager) {
-      const managerMembership = await tx.membership.findFirst({
-        where: {
-          companyId: m.companyId,
-          employeeId: manager.id,
-          active: true,
-        },
-        select: { id: true },
-      });
-      return {
-        status: RequestStatus.PENDING,
-        approvalStage: 'MANAGER' as const,
-        pendingApproverMembershipId: managerMembership?.id ?? null,
-        submittedAt,
-        decisionComment: null,
-        decidedBy: null,
-        decidedAt: null,
-      };
-    }
-
-    const creatingForAnotherEmployee =
-      m.employeeId !== employee.id && privileged(m, ['OWNER', 'HR', 'FINANCE']);
-    if (creatingForAnotherEmployee) {
-      return {
-        status: RequestStatus.APPROVED,
-        approvalStage: null,
-        pendingApproverMembershipId: null,
-        submittedAt,
-        decisionComment:
-          'Auto-approved: created by HR or owner for an employee without an active reporting manager.',
-        decidedBy: m.userId,
-        decidedAt: submittedAt,
-      };
-    }
-
+    const autoApprove =
+      employee.id !== actor.employeeId &&
+      (await this.access.canFor(
+        actor,
+        'overtime.skip_approval',
+        employee.id,
+        tx,
+      ));
     return {
-      status: RequestStatus.PENDING,
-      approvalStage: 'HR' as const,
+      status: autoApprove ? RequestStatus.APPROVED : RequestStatus.PENDING,
+      approvalStage: null,
       pendingApproverMembershipId: null,
       submittedAt,
-      decisionComment: null,
-      decidedBy: null,
-      decidedAt: null,
+      decisionComment: autoApprove
+        ? 'Auto-approved: submitted by someone who may skip overtime approval for this employee.'
+        : null,
+      decidedBy: autoApprove ? m.userId : null,
+      decidedAt: autoApprove ? submittedAt : null,
     };
   }
 
+  /** Your own record needs overtime.apply; anyone else's needs overtime.apply_on_behalf over them. */
   private async resolveEmployee(
     tx: Prisma.TransactionClient,
     m: Membership,
+    actor: Actor,
     employeeId?: string,
   ) {
     const id = employeeId ?? (await selfEmployee(tx, m)).id;
-    if (id !== m.employeeId && !privileged(m, ['OWNER', 'HR', 'FINANCE']))
-      throw new ForbiddenException();
+    if (id === actor.employeeId) {
+      if (!(await this.access.canFor(actor, 'overtime.apply', id, tx)))
+        fail('PERMISSION_DENIED', 'You cannot submit overtime.', 403);
+    } else if (
+      !(await this.access.canFor(actor, 'overtime.apply_on_behalf', id, tx))
+    )
+      throw new NotFoundException('Active employee not found.');
     const employee = await tx.employee.findFirst({
       where: { companyId: m.companyId, id, active: true },
       include: {
@@ -177,6 +174,7 @@ export class OvertimeService {
   private async values(
     tx: Prisma.TransactionClient,
     m: Membership,
+    actor: Actor,
     input: OvertimeInput,
     current?: {
       employeeId: string;
@@ -193,6 +191,7 @@ export class OvertimeService {
     const employee = await this.resolveEmployee(
       tx,
       m,
+      actor,
       input.employeeId ?? current?.employeeId,
     );
     const departmentId =
@@ -416,21 +415,26 @@ export class OvertimeService {
     },
   };
 
-  async create(m: Membership, d: OvertimeDto) {
+  async create(m: Membership, actor: Actor, d: OvertimeDto) {
     return this.db.$transaction(
       async (tx) => {
-        const values = await this.values(tx, m, d);
+        const values = await this.values(tx, m, actor, d);
         const employee = await tx.employee.findFirst({
           where: {
             companyId: m.companyId,
             id: values.employeeId,
             active: true,
           },
-          select: { id: true, managerId: true },
+          select: {
+            id: true,
+            managerId: true,
+            departmentId: true,
+            locationId: true,
+          },
         });
         if (!employee)
           throw new NotFoundException('Active employee not found.');
-        const approval = await this.approvalData(tx, m, employee);
+        const approval = await this.approvalData(tx, m, actor, employee);
         const data = await tx.overtimeRequest.create({
           data: { ...values, ...approval, companyId: m.companyId },
           include: this.include,
@@ -444,23 +448,41 @@ export class OvertimeService {
           data.id,
           { status: approval.status, approvalStage: approval.approvalStage },
         );
+        if (approval.status === RequestStatus.PENDING) {
+          const approvers = await this.access.holders(
+            m.companyId,
+            'overtime.approve',
+            employee,
+            tx,
+          );
+          await notifyApproversInTransaction(tx, {
+            companyId: m.companyId,
+            userIds: approvers.map((approver) => approver.userId),
+            kind: 'OVERTIME_APPROVAL_REQUIRED',
+            title: 'Overtime approval required',
+            message: 'An overtime request is waiting for your review.',
+            dedupeKey: `OVERTIME_APPROVAL_REQUIRED:${data.id}`,
+            sourceType: 'OVERTIME_REQUEST',
+            sourceId: data.id,
+            payload: { status: approval.status, overtimeId: data.id },
+          });
+        }
         return { data: this.serialize(data) };
       },
       { isolationLevel: 'Serializable' },
     );
   }
 
-  async edit(m: Membership, id: string, d: UpdateOvertimeDto) {
+  async edit(m: Membership, actor: Actor, id: string, d: UpdateOvertimeDto) {
     void d;
     const row = await this.db.overtimeRequest.findUnique({
       where: { companyId_id: { companyId: m.companyId, id } },
     });
-    if (!row) throw new NotFoundException();
     if (
-      row.employeeId !== m.employeeId &&
-      !privileged(m, ['OWNER', 'HR', 'FINANCE'])
+      !row ||
+      !(await this.reaches(actor, row.employeeId, ['overtime.apply_on_behalf']))
     )
-      throw new ForbiddenException();
+      throw new NotFoundException();
     fail(
       'INVALID_STATE',
       'Overtime requests are submitted when they are created and cannot be edited.',
@@ -468,22 +490,29 @@ export class OvertimeService {
     );
   }
 
-  async detail(m: Membership, id: string) {
+  async detail(m: Membership, actor: Actor, id: string) {
     const data = await this.db.overtimeRequest.findUnique({
       where: { companyId_id: { companyId: m.companyId, id } },
       include: this.include,
     });
-    if (!data) throw new NotFoundException();
-    const visible =
-      m.employeeId === data.employeeId ||
-      privileged(m, ['OWNER', 'HR', 'FINANCE']) ||
-      (!!m.employeeId && m.employeeId === data.employee.managerId);
-    if (!visible) throw new NotFoundException();
+    if (
+      !data ||
+      !(await this.reaches(actor, data.employeeId, [
+        'overtime.view',
+        'overtime.approve',
+      ]))
+    )
+      throw new NotFoundException();
     return { data: this.serialize(data) };
   }
 
+  /**
+   * own: your overtime. all: overtime of employees overtime.view reaches.
+   * pending: pending overtime that your overtime.approve reaches, never your own.
+   */
   async list(
     m: Membership,
+    actor: Actor,
     q: OvertimeQueryDto,
     mode: 'own' | 'all' | 'pending',
   ) {
@@ -491,31 +520,24 @@ export class OvertimeService {
       const employee = await selfEmployee(this.db, m);
       q.employeeId = employee.id;
     }
-    if (mode === 'all' && !privileged(m, ['OWNER', 'HR', 'FINANCE']))
-      return paginated([], 0, q, {
-        summary: { statusCounts: makeStatusCounts(OVERTIME_STATUS_VALUES) },
-      });
     if (q.from && q.to && q.to < q.from)
       fail('INVALID_RANGE', 'End date precedes start date.', 400);
 
     let where: Prisma.OvertimeRequestWhereInput = { companyId: m.companyId };
     if (q.employeeId) where.employeeId = q.employeeId;
-    if (mode === 'pending') {
+    if (mode === 'all')
+      where.employee = {
+        is: await this.access.employeeWhere(actor, 'overtime.view'),
+      };
+    if (mode === 'pending')
       where = {
         ...where,
         status: 'PENDING',
-        ...(privileged(m, ['OWNER'])
-          ? {}
-          : privileged(m, ['HR', 'FINANCE'])
-            ? { approvalStage: 'HR' }
-            : m.employeeId
-              ? {
-                  approvalStage: 'MANAGER',
-                  employee: { managerId: m.employeeId },
-                }
-              : { id: '__none__' }),
+        employee: {
+          is: await this.access.employeeWhere(actor, 'overtime.approve'),
+        },
+        ...(actor.employeeId ? { NOT: { employeeId: actor.employeeId } } : {}),
       };
-    }
     const statusWhere = where;
     const filters = {
       departmentId: q.departmentId,
@@ -601,23 +623,23 @@ export class OvertimeService {
     );
   }
 
-  async submit(m: Membership, id: string) {
+  async submit(m: Membership, actor: Actor, id: string) {
     const row = await this.db.overtimeRequest.findUnique({
       where: { companyId_id: { companyId: m.companyId, id } },
       include: this.include,
     });
-    if (!row) throw new NotFoundException();
     if (
-      row.employeeId !== m.employeeId &&
-      !privileged(m, ['OWNER', 'HR', 'FINANCE'])
+      !row ||
+      !(await this.reaches(actor, row.employeeId, ['overtime.apply_on_behalf']))
     )
-      throw new ForbiddenException();
+      throw new NotFoundException();
     if (!['PENDING', 'APPROVED'].includes(row.status))
       fail('INVALID_STATE', 'Only active overtime can be returned.', 409);
     return { data: this.serialize(row) };
   }
 
-  async decide(m: Membership, id: string, d: DecisionDto) {
+  /** Single step: anyone whose overtime.approve reaches the employee decides; never their own or overtime they entered. */
+  async decide(m: Membership, actor: Actor, id: string, d: DecisionDto) {
     decisionComment(d);
     return this.db.$transaction(
       async (tx) => {
@@ -626,6 +648,22 @@ export class OvertimeService {
           include: { employee: true },
         });
         if (!row) throw new NotFoundException();
+        if (row.employeeId === actor.employeeId)
+          throw new ForbiddenException('You cannot approve your own overtime.');
+        if (
+          !(await this.access.canFor(
+            actor,
+            'overtime.approve',
+            row.employeeId,
+            tx,
+          ))
+        ) {
+          if (await this.reaches(actor, row.employeeId, ['overtime.view'], tx))
+            throw new ForbiddenException(
+              'You cannot approve overtime for this employee.',
+            );
+          throw new NotFoundException();
+        }
         const createdByActor = await tx.auditEvent.findFirst({
           where: {
             companyId: m.companyId,
@@ -647,21 +685,6 @@ export class OvertimeService {
             `Overtime is already ${row.status}; only PENDING overtime can be approved or rejected.`,
             409,
           );
-        if (!['MANAGER', 'HR'].includes(row.approvalStage ?? ''))
-          fail(
-            'INVALID_STATE',
-            'Overtime is pending but has no approval stage; it cannot be decided.',
-            409,
-          );
-        if (row.employeeId === m.employeeId)
-          throw new ForbiddenException('You cannot approve your own overtime.');
-        const allowed =
-          row.approvalStage === 'HR'
-            ? privileged(m, ['OWNER', 'HR', 'FINANCE'])
-            : privileged(m, ['OWNER']) ||
-              (!!m.employeeId && m.employeeId === row.employee.managerId) ||
-              m.id === row.pendingApproverMembershipId;
-        if (!allowed) throw new ForbiddenException();
         const status: RequestStatus =
           d.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
         const data = await tx.overtimeRequest.update({
@@ -683,18 +706,23 @@ export class OvertimeService {
     );
   }
 
-  async cancel(m: Membership, id: string) {
+  /** Your own overtime, or overtime of someone your overtime.apply_on_behalf or overtime.approve reaches. */
+  async cancel(m: Membership, actor: Actor, id: string) {
     return this.db.$transaction(
       async (tx) => {
         const row = await tx.overtimeRequest.findUnique({
           where: { companyId_id: { companyId: m.companyId, id } },
         });
-        if (!row) throw new NotFoundException();
         if (
-          row.employeeId !== m.employeeId &&
-          !privileged(m, ['OWNER', 'HR', 'FINANCE'])
+          !row ||
+          !(await this.reaches(
+            actor,
+            row.employeeId,
+            ['overtime.apply_on_behalf', 'overtime.approve'],
+            tx,
+          ))
         )
-          throw new ForbiddenException();
+          throw new NotFoundException();
         if (row.status !== 'PENDING')
           fail(
             'INVALID_STATE',

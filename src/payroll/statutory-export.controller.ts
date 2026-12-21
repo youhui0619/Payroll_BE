@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { Permission, TenantRequest } from '../auth/auth.decorators';
 import {
   STATUTORY_EXPORT_SCHEMES,
   StatutoryExportScheme,
@@ -18,7 +18,7 @@ import {
 
 @ApiBearerAuth()
 @ApiTags('statutory-exports')
-@Roles('OWNER', 'HR', 'FINANCE')
+@Permission('payroll.view')
 @Controller('payroll/runs')
 export class StatutoryExportController {
   constructor(private service: StatutoryExportService) {}

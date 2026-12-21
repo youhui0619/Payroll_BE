@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Patch, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { Permission, TenantRequest } from '../auth/auth.decorators';
 import {
   NotificationSettingsDto,
   PayslipSettingsDto,
@@ -10,7 +10,7 @@ import { SettingsService } from './settings.service';
 
 @ApiBearerAuth()
 @ApiTags('settings')
-@Roles('OWNER', 'HR')
+@Permission('settings.manage')
 @Controller('settings')
 export class SettingsController {
   constructor(private service: SettingsService) {}

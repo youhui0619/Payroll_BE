@@ -16,6 +16,8 @@ describe('employee accounts', () => {
       create: jest.fn(),
     },
     user: { findUnique: jest.fn(), create: jest.fn() },
+    role: { findMany: jest.fn() },
+    membershipRole: { createMany: jest.fn() },
     $transaction: jest.fn(),
   };
   const service = new EmployeeAccountsService(db as never);
@@ -26,14 +28,19 @@ describe('employee accounts', () => {
     db.user.create.mockResolvedValue({ id: 'user' });
     db.membership.create.mockResolvedValue({
       id: 'membership',
-      roles: ['EMPLOYEE'],
+      isOwner: false,
     });
+    db.role.findMany.mockResolvedValue([
+      { id: 'employee-role', key: 'employee', name: 'Employee' },
+    ]);
   });
-  it('creates a hashed account with only the employee role', async () => {
-    const result = await service.create('company', 'employee', {
-      email: 'WORKER@example.com',
-      password: 'owner123',
-    });
+  it("creates a hashed account with the company's default roles", async () => {
+    const result = await service.create(
+      'company',
+      'employee',
+      { email: 'WORKER@example.com', password: 'owner123' },
+      'hr-user',
+    );
     const payload = db.user.create.mock.calls[0][0].data;
     expect(payload.email).toBe('worker@example.com');
     expect(await verifyPassword('owner123', payload.passwordHash)).toBe(true);
@@ -42,9 +49,21 @@ describe('employee accounts', () => {
         companyId: 'company',
         employeeId: 'employee',
         userId: 'user',
-        roles: ['EMPLOYEE'],
       },
     });
+    expect(db.membershipRole.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          companyId: 'company',
+          membershipId: 'membership',
+          roleId: 'employee-role',
+          createdBy: 'hr-user',
+        },
+      ],
+    });
+    expect(result.data.roles).toEqual([
+      { id: 'employee-role', key: 'employee', name: 'Employee' },
+    ]);
     expect(JSON.stringify(result)).not.toContain('password');
   });
   it('rejects another tenant employee', async () => {

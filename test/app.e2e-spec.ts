@@ -7,11 +7,52 @@ import { configureHttp } from '../src/common/http-setup';
 import { openApi } from '../src/common/openapi';
 import { JwtService } from '@nestjs/jwt';
 import { PayrollRosterService } from '../src/payroll/payroll-roster.service';
+import { STARTER_ROLES } from '../src/auth/default-roles';
+
+/** Who the fake login is: the owner, or a member holding one starter role. */
+type Access = 'owner' | 'hr' | 'employee';
+
+/** The access row AccessService loads for a member with this access. */
+function accessRow(access: Access | undefined) {
+  const role = STARTER_ROLES.find((r) => r.key === access);
+  return {
+    isOwner: access === 'owner',
+    roleAssignments: role
+      ? [
+          {
+            id: 'assignment',
+            role: {
+              id: role.key,
+              key: role.key,
+              name: role.name,
+              active: true,
+              permissions: role.permissions,
+            },
+            locations: [],
+            departments: [],
+          },
+        ]
+      : [],
+    extraPermissions: [],
+  };
+}
 
 describe('application HTTP contract', () => {
   let app: INestApplication;
 
-  const db = { $queryRaw: jest.fn(), membership: { findFirst: jest.fn() } };
+  const db = {
+    $queryRaw: jest.fn(),
+    membership: {
+      findFirst: jest.fn(),
+      // Access follows the `access` of the member the guard just loaded.
+      findUniqueOrThrow: jest.fn(async () =>
+        accessRow(
+          (await db.membership.findFirst.getMockImplementation()?.())?.access,
+        ),
+      ),
+    },
+    department: { findMany: jest.fn().mockResolvedValue([]) },
+  };
   const previousSecret = process.env.JWT_SECRET;
   beforeAll(async () => {
     process.env.JWT_SECRET = 'test-only-secret-with-more-than-32-characters';
@@ -77,11 +118,6 @@ describe('application HTTP contract', () => {
       ].post,
     ).toBeDefined();
     expect(doc.components.schemas.CalculationPreviewDto).toBeDefined();
-    expect(
-      doc.paths['/api/v1/payroll/runs/{runId}/commissions/{recordId}/allocate']
-        .post,
-    ).toBeDefined();
-    expect(doc.components.schemas.CommissionAllocationHistoryDto).toBeDefined();
     expect(doc.paths['/api/v1/memberships'].post).toBeDefined();
     expect(doc.components.schemas.ApiError).toBeDefined();
     expect(doc.components.schemas.LeaveBalanceResponseDto).toBeDefined();
@@ -90,9 +126,6 @@ describe('application HTTP contract', () => {
     expect(doc.components.schemas.PayrollProfileHistoryDto).toBeDefined();
     expect(doc.components.schemas.ComponentDefinitionDto).toBeDefined();
     expect(doc.components.schemas.InputPreviewResponseDto).toBeDefined();
-    expect(
-      doc.paths['/api/v1/payroll/runs/{runId}/claims/{claimId}/allocate'].post,
-    ).toBeDefined();
     expect(doc.paths['/api/v1/payroll/runs/{id}/calculate'].post).toBeDefined();
     expect(doc.paths['/api/v1/payroll/runs/{id}/reopen'].post).toBeDefined();
     expect(doc.paths['/api/v1/payroll/runs/{id}/approve'].post).toBeDefined();
@@ -129,11 +162,11 @@ describe('application HTTP contract', () => {
     const path =
       '/api/v1/payroll/runs/00000000-0000-4000-8000-000000000001/employees';
     await request(app.getHttpServer()).get(path).expect(401);
-    for (const role of ['HR', 'EMPLOYEE']) {
+    for (const role of ['employee'] as Access[]) {
       db.membership.findFirst.mockResolvedValue({
         companyId: 'company',
         userId: 'user',
-        roles: [role],
+        access: role,
       });
       await request(app.getHttpServer())
         .get(path)
@@ -143,7 +176,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['FINANCE'],
+      access: 'hr',
     });
     for (const query of [
       'departmentIds=invalid',
@@ -187,11 +220,11 @@ describe('application HTTP contract', () => {
       version: 0,
     });
     const path = '/api/v1/payroll/component-definitions';
-    for (const role of ['HR', 'FINANCE', 'EMPLOYEE']) {
+    for (const role of ['hr', 'employee'] as Access[]) {
       db.membership.findFirst.mockResolvedValue({
         companyId: 'company',
         userId: 'user',
-        roles: [role],
+        access: role,
       });
       await request(app.getHttpServer())
         .post(path)
@@ -206,7 +239,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['OWNER'],
+      access: 'owner',
     });
     const input = {
       code: 'BASIC',
@@ -247,11 +280,11 @@ describe('application HTTP contract', () => {
     });
     const path =
       '/api/v1/payroll/runs/00000000-0000-4000-8000-000000000001/inputs';
-    for (const role of ['EMPLOYEE', 'HR']) {
+    for (const role of ['employee'] as Access[]) {
       db.membership.findFirst.mockResolvedValue({
         companyId: 'company',
         userId: 'user',
-        roles: [role],
+        access: role,
       });
       await request(app.getHttpServer())
         .get(
@@ -272,7 +305,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['FINANCE'],
+      access: 'hr',
     });
     const input = {
       employeeId: '00000000-0000-4000-8000-000000000002',
@@ -307,11 +340,11 @@ describe('application HTTP contract', () => {
     const path =
       '/api/v1/payroll/runs/00000000-0000-4000-8000-000000000001/employees/00000000-0000-4000-8000-000000000002/calculation-preview';
     await request(app.getHttpServer()).post(path).send({}).expect(401);
-    for (const role of ['HR', 'EMPLOYEE']) {
+    for (const role of ['employee'] as Access[]) {
       db.membership.findFirst.mockResolvedValue({
         companyId: 'company',
         userId: 'user',
-        roles: [role],
+        access: role,
       });
       await request(app.getHttpServer())
         .post(path)
@@ -322,7 +355,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['FINANCE'],
+      access: 'hr',
     });
     for (const body of [
       {},
@@ -350,11 +383,11 @@ describe('application HTTP contract', () => {
       version: 0,
     });
     const base = '/api/v1/payroll/runs/00000000-0000-4000-8000-000000000001';
-    for (const role of ['HR', 'EMPLOYEE']) {
+    for (const role of ['employee'] as Access[]) {
       db.membership.findFirst.mockResolvedValue({
         companyId: 'company',
         userId: 'user',
-        roles: [role],
+        access: role,
       });
       await request(app.getHttpServer())
         .post(base + '/calculate')
@@ -369,7 +402,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['FINANCE'],
+      access: 'hr',
     });
     for (const body of [
       {},
@@ -402,11 +435,11 @@ describe('application HTTP contract', () => {
     });
     const path =
       '/api/v1/payroll/runs/00000000-0000-4000-8000-000000000001/claims/00000000-0000-4000-8000-000000000002';
-    for (const role of ['HR', 'EMPLOYEE']) {
+    for (const role of ['employee'] as Access[]) {
       db.membership.findFirst.mockResolvedValue({
         companyId: 'company',
         userId: 'user',
-        roles: [role],
+        access: role,
       });
       await request(app.getHttpServer())
         .post(path + '/allocate')
@@ -422,7 +455,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['FINANCE'],
+      access: 'hr',
     });
     await request(app.getHttpServer())
       .post(path + '/allocate')
@@ -439,55 +472,6 @@ describe('application HTTP contract', () => {
       })
       .expect(400);
   });
-  it('protects commission allocations and validates review reasons', async () => {
-    const token = await app.get(JwtService).signAsync({
-      sub: 'user',
-      companyId: 'company',
-      membershipId: 'membership',
-      version: 0,
-    });
-    const base =
-      '/api/v1/payroll/runs/00000000-0000-4000-8000-000000000001/commissions/00000000-0000-4000-8000-000000000002';
-    await request(app.getHttpServer())
-      .post(base + '/allocate')
-      .send({ reason: 'test' })
-      .expect(401);
-    for (const role of ['HR', 'EMPLOYEE']) {
-      db.membership.findFirst.mockResolvedValue({
-        companyId: 'company',
-        userId: 'user',
-        roles: [role],
-      });
-      for (const action of ['allocate', 'release'])
-        await request(app.getHttpServer())
-          .post(base + '/' + action)
-          .set('Authorization', 'Bearer ' + token)
-          .send({ reason: 'test' })
-          .expect(403);
-      await request(app.getHttpServer())
-        .get(
-          '/api/v1/payroll/commissions/00000000-0000-4000-8000-000000000002/allocation-history',
-        )
-        .set('Authorization', 'Bearer ' + token)
-        .expect(403);
-    }
-    db.membership.findFirst.mockResolvedValue({
-      companyId: 'company',
-      userId: 'user',
-      roles: ['FINANCE'],
-    });
-    for (const body of [
-      {},
-      { reason: '' },
-      { reason: 'test', amount: '1' },
-      { reason: 'test', companyId: 'other' },
-    ])
-      await request(app.getHttpServer())
-        .post(base + '/allocate')
-        .set('Authorization', 'Bearer ' + token)
-        .send(body)
-        .expect(400);
-  });
   it('protects overtime allocations and validates review reasons', async () => {
     const token = await app.get(JwtService).signAsync({
       sub: 'user',
@@ -501,11 +485,11 @@ describe('application HTTP contract', () => {
       .post(base + '/allocate')
       .send({ reason: 'test' })
       .expect(401);
-    for (const role of ['HR', 'EMPLOYEE']) {
+    for (const role of ['employee'] as Access[]) {
       db.membership.findFirst.mockResolvedValue({
         companyId: 'company',
         userId: 'user',
-        roles: [role],
+        access: role,
       });
       for (const action of ['allocate', 'release'])
         await request(app.getHttpServer())
@@ -523,7 +507,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['FINANCE'],
+      access: 'hr',
     });
     for (const body of [
       {},
@@ -546,11 +530,11 @@ describe('application HTTP contract', () => {
     });
     const path =
       '/api/v1/employees/00000000-0000-4000-8000-000000000001/tax-openings';
-    for (const role of ['EMPLOYEE', 'HR']) {
+    for (const role of ['employee'] as Access[]) {
       db.membership.findFirst.mockResolvedValue({
         companyId: 'company',
         userId: 'user',
-        roles: [role],
+        access: role,
       });
       await request(app.getHttpServer())
         .post(path)
@@ -561,7 +545,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['FINANCE'],
+      access: 'hr',
     });
     const input = {
       year: 2026,
@@ -597,7 +581,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['EMPLOYEE'],
+      access: 'employee',
     });
     await request(app.getHttpServer())
       .get(path + '?year=2026')
@@ -606,7 +590,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['HR'],
+      access: 'employee',
     });
     await request(app.getHttpServer())
       .post(path)
@@ -616,7 +600,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['FINANCE'],
+      access: 'hr',
     });
     const input = {
       year: 2026,
@@ -651,7 +635,7 @@ describe('application HTTP contract', () => {
         .send({ ...input, ...change })
         .expect(400);
   });
-  it('previews TP1 shared caps for finance and rejects invalid expense codes', async () => {
+  it('previews TP1 shared caps for payroll staff and rejects invalid expense codes', async () => {
     const token = await app.get(JwtService).signAsync({
       sub: 'user',
       companyId: 'company',
@@ -662,7 +646,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['EMPLOYEE'],
+      access: 'employee',
     });
     await request(app.getHttpServer())
       .post(path)
@@ -672,7 +656,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['FINANCE'],
+      access: 'hr',
     });
     const input = {
       year: 2026,
@@ -710,7 +694,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['EMPLOYEE'],
+      access: 'employee',
     });
     await request(app.getHttpServer())
       .get(path + '?year=2026')
@@ -719,7 +703,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['HR'],
+      access: 'employee',
     });
     await request(app.getHttpServer())
       .post(path)
@@ -729,7 +713,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['FINANCE'],
+      access: 'hr',
     });
     const input = {
       year: 2026,
@@ -759,18 +743,18 @@ describe('application HTTP contract', () => {
     });
     const path =
       '/api/v1/employees/00000000-0000-4000-8000-000000000001/payroll-profile';
-    for (const role of ['EMPLOYEE', 'FINANCE']) {
+    for (const role of ['employee'] as Access[]) {
       db.membership.findFirst.mockResolvedValue({
         companyId: 'company',
         userId: 'user',
-        roles: [role],
+        access: role,
       });
       await request(app.getHttpServer())
         .patch(path)
         .set('Authorization', 'Bearer ' + token)
         .send({})
         .expect(403);
-      if (role === 'EMPLOYEE')
+      if (role === 'employee')
         await request(app.getHttpServer())
           .get(path + '/history')
           .set('Authorization', 'Bearer ' + token)
@@ -779,7 +763,7 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['HR'],
+      access: 'hr',
     });
     const input = {
       effectiveFrom: '2026-10-01',
@@ -805,7 +789,7 @@ describe('application HTTP contract', () => {
         .expect(400);
     }
   });
-  it('previews PCB for finance and rejects unprivileged or invalid inputs', async () => {
+  it('previews PCB for payroll staff and rejects unprivileged or invalid inputs', async () => {
     const token = await app.get(JwtService).signAsync({
       sub: 'user',
       companyId: 'company',
@@ -828,18 +812,18 @@ describe('application HTTP contract', () => {
       currentZakat: '0',
       qualifyingReliefs: '15000',
     };
-    for (const role of ['HR', 'EMPLOYEE', 'FINANCE']) {
+    for (const role of ['employee', 'hr'] as Access[]) {
       db.membership.findFirst.mockResolvedValue({
         companyId: 'company',
         userId: 'user',
-        roles: [role],
+        access: role,
       });
       const response = await request(app.getHttpServer())
         .post('/api/v1/statutory/pcb/preview')
         .set('Authorization', 'Bearer ' + token)
         .send(input)
-        .expect(role === 'FINANCE' ? 201 : 403);
-      if (role === 'FINANCE')
+        .expect(role === 'hr' ? 201 : 403);
+      if (role === 'hr')
         expect(response.body.data).toMatchObject({
           amount: '110.00',
           checksumKind: 'ORIGINAL_PDF',
@@ -859,18 +843,18 @@ describe('application HTTP contract', () => {
         .expect(400);
     }
   });
-  it('allows finance to review the catalog but reserves imports for owners', async () => {
+  it('allows statutory.view to review the catalog but reserves imports for owners', async () => {
     const token = await app.get(JwtService).signAsync({
       sub: 'user',
       companyId: 'company',
       membershipId: 'membership',
       version: 0,
     });
-    for (const role of ['HR', 'EMPLOYEE', 'FINANCE']) {
+    for (const role of ['hr', 'employee'] as Access[]) {
       db.membership.findFirst.mockResolvedValue({
         companyId: 'company',
         userId: 'user',
-        roles: [role],
+        access: role,
       });
       await request(app.getHttpServer())
         .post('/api/v1/statutory/rulesets/catalog/EIS_2024_10/import')
@@ -879,8 +863,8 @@ describe('application HTTP contract', () => {
       const result = await request(app.getHttpServer())
         .get('/api/v1/statutory/rulesets/catalog')
         .set('Authorization', 'Bearer ' + token)
-        .expect(role === 'FINANCE' ? 200 : 403);
-      if (role === 'FINANCE') expect(result.body.data).toHaveLength(8);
+        .expect(role === 'hr' ? 200 : 403);
+      if (role === 'hr') expect(result.body.data).toHaveLength(8);
       await request(app.getHttpServer())
         .post(
           '/api/v1/statutory/rulesets/00000000-0000-4000-8000-000000000001/retire',
@@ -896,23 +880,23 @@ describe('application HTTP contract', () => {
       membershipId: 'membership',
       version: 0,
     });
-    for (const role of ['EMPLOYEE', 'FINANCE']) {
-      db.membership.findFirst.mockResolvedValue({
-        companyId: 'company',
-        userId: 'user',
-        roles: [role],
-      });
-      await request(app.getHttpServer())
-        .get(
-          '/api/v1/leave/employees/00000000-0000-4000-8000-000000000001/balances',
-        )
-        .set('Authorization', 'Bearer ' + token)
-        .expect(403);
-    }
+    // leave.view for your own record only: another employee is hidden (404).
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['EMPLOYEE'],
+      access: 'employee',
+    });
+    await request(app.getHttpServer())
+      .get(
+        '/api/v1/leave/employees/00000000-0000-4000-8000-000000000001/balances',
+      )
+      .set('Authorization', 'Bearer ' + token)
+      .expect(404);
+    db.membership.findFirst.mockResolvedValue({
+      companyId: 'company',
+      userId: 'user',
+      employeeId: '00000000-0000-4000-8000-000000000009',
+      access: 'employee',
     });
     const result = await request(app.getHttpServer())
       .get('/api/v1/leave/me/balances?year=invalid')
@@ -931,11 +915,11 @@ describe('application HTTP contract', () => {
       membershipId: 'membership',
       version: 0,
     });
-    for (const role of ['HR', 'FINANCE', 'EMPLOYEE']) {
+    for (const role of ['hr', 'employee'] as Access[]) {
       db.membership.findFirst.mockResolvedValue({
         companyId: 'company',
         userId: 'user',
-        roles: [role],
+        access: role,
       });
       await request(app.getHttpServer())
         .post('/api/v1/memberships')
@@ -946,15 +930,15 @@ describe('application HTTP contract', () => {
     db.membership.findFirst.mockResolvedValue({
       companyId: 'company',
       userId: 'user',
-      roles: ['OWNER'],
+      access: 'owner',
     });
     const response = await request(app.getHttpServer())
       .post('/api/v1/memberships')
       .set('Authorization', 'Bearer ' + token)
-      .send({ email: 'hr@example.test', password: 'short', roles: [] })
+      .send({ email: 'hr@example.test', password: 'short', roles: ['OWNER'] })
       .expect(400);
     expect(
       response.body.errors.map((error: { field: string }) => error.field),
-    ).toEqual(expect.arrayContaining(['password', 'roles']));
+    ).toEqual(expect.arrayContaining(['password', 'roles.0']));
   });
 });

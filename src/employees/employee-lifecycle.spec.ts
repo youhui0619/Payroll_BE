@@ -4,7 +4,7 @@ import { EmployeesService } from './employees.service';
 const manager = {
   userId: 'owner',
   companyId: 'company',
-  roles: ['OWNER'],
+  isOwner: true,
 } as Membership;
 
 function database() {

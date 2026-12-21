@@ -1,11 +1,22 @@
+import { AccessService } from '../auth/access.service';
 import { ClaimsService } from './claims.service';
+
+const owner = {
+  membershipId: 'membership',
+  companyId: 'company',
+  userId: 'user',
+  employeeId: null,
+  isOwner: true,
+  grants: [],
+};
+const service = (db: any) => new ClaimsService(db, new AccessService(db));
 
 const membership = {
   id: 'membership',
   userId: 'user',
   companyId: 'company',
   employeeId: null,
-  roles: ['HR'],
+  isOwner: false,
   active: true,
 } as any;
 
@@ -31,7 +42,7 @@ describe('ClaimsService', () => {
     db.claimType.update.mockResolvedValue({ id: 'type', active: false });
 
     await expect(
-      new ClaimsService(db).deactivateType(membership, 'type'),
+      service(db).deactivateType(membership, 'type'),
     ).resolves.toEqual({ data: { id: 'type', active: false } });
     expect(db.claimType.update).toHaveBeenCalledWith({
       where: { companyId_id: { companyId: 'company', id: 'type' } },
@@ -53,7 +64,7 @@ describe('ClaimsService', () => {
     db.claimType.update.mockResolvedValue({ id: 'type', active: true });
 
     await expect(
-      new ClaimsService(db).deactivateType(membership, 'type'),
+      service(db).deactivateType(membership, 'type'),
     ).resolves.toEqual({ data: { id: 'type', active: true } });
     expect(db.claimType.update).toHaveBeenCalledWith({
       where: { companyId_id: { companyId: 'company', id: 'type' } },
@@ -98,8 +109,9 @@ describe('ClaimsService', () => {
       async (paymentMethod) => {
         const db = payDatabase(paymentMethod);
 
-        const result = await new ClaimsService(db).pay(
+        const result = await service(db).pay(
           membership,
+          owner,
           'claim',
           payment,
         );
@@ -125,7 +137,7 @@ describe('ClaimsService', () => {
       const db = payDatabase('PAYROLL');
 
       await expect(
-        new ClaimsService(db).pay(membership, 'claim', payment),
+        service(db).pay(membership, owner, 'claim', payment),
       ).rejects.toMatchObject({ status: 409 });
       expect(db.claim.update).not.toHaveBeenCalled();
     });

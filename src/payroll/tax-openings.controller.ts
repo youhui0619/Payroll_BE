@@ -15,7 +15,7 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { EmployeePermission, TenantRequest } from '../auth/auth.decorators';
 import {
   TaxOpeningDto,
   TaxOpeningQueryDto,
@@ -26,12 +26,12 @@ import { TaxOpeningsService } from './tax-openings.service';
 
 @ApiBearerAuth()
 @ApiTags('employee-tax-inputs')
-@Roles('OWNER', 'HR', 'FINANCE')
+@EmployeePermission('employeeId', 'payroll.profile.view')
 @Controller('employees/:employeeId/tax-openings')
 export class TaxOpeningsController {
   constructor(private service: TaxOpeningsService) {}
   @Post()
-  @Roles('OWNER', 'HR', 'FINANCE')
+  @EmployeePermission('employeeId', 'payroll.profile.manage')
   @ApiCreatedResponse({ type: TaxOpeningResponseDto })
   @ApiOperation({
     summary:

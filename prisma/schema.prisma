@@ -6,11 +6,126 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-enum Role {
-  OWNER
-  HR
-  FINANCE
-  EMPLOYEE
+/// Which employees a permission grant reaches.
+enum PermissionScope {
+  OWN
+  DIRECT_REPORTS
+  HEADED_DEPARTMENTS
+  ASSIGNED
+  COMPANY
+}
+
+/// A company-defined bundle of permissions. Code never checks a role's key.
+model Role {
+  id                 String           @id @default(uuid()) @db.Uuid
+  companyId          String           @db.Uuid
+  key                String
+  name               String
+  description        String?
+  /// Assigned to new employee logins.
+  defaultForNewUsers Boolean          @default(false)
+  active             Boolean          @default(true)
+  createdAt          DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime         @updatedAt @db.Timestamptz(3)
+  company            Company          @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  permissions        RolePermission[]
+  assignments        MembershipRole[]
+
+  @@unique([companyId, id])
+  @@unique([companyId, key])
+  @@map("roles")
+}
+
+model RolePermission {
+  roleId     String          @db.Uuid
+  /// Key from src/auth/permissions.ts.
+  permission String
+  scope      PermissionScope
+  role       Role            @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permission])
+  @@map("role_permissions")
+}
+
+/// A role given to a member. For ASSIGNED-scope grants, the selected locations
+/// and departments limit coverage; none selected means all.
+model MembershipRole {
+  id           String                     @id @default(uuid()) @db.Uuid
+  companyId    String                     @db.Uuid
+  membershipId String                     @db.Uuid
+  roleId       String                     @db.Uuid
+  createdBy    String?                    @db.Uuid
+  createdAt    DateTime                   @default(now()) @db.Timestamptz(3)
+  membership   Membership                 @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  role         Role                       @relation(fields: [companyId, roleId], references: [companyId, id], onDelete: Restrict)
+  locations    MembershipRoleLocation[]
+  departments  MembershipRoleDepartment[]
+
+  @@unique([membershipId, roleId])
+  @@index([companyId, roleId])
+  @@map("membership_roles")
+}
+
+model MembershipRoleLocation {
+  membershipRoleId String         @db.Uuid
+  companyId        String         @db.Uuid
+  locationId       String         @db.Uuid
+  membershipRole   MembershipRole @relation(fields: [membershipRoleId], references: [id], onDelete: Cascade)
+  location         WorkLocation   @relation(fields: [companyId, locationId], references: [companyId, id], onDelete: Restrict)
+
+  @@id([membershipRoleId, locationId])
+  @@map("membership_role_locations")
+}
+
+model MembershipRoleDepartment {
+  membershipRoleId String         @db.Uuid
+  companyId        String         @db.Uuid
+  departmentId     String         @db.Uuid
+  membershipRole   MembershipRole @relation(fields: [membershipRoleId], references: [id], onDelete: Cascade)
+  department       Department     @relation(fields: [companyId, departmentId], references: [companyId, id], onDelete: Restrict)
+
+  @@id([membershipRoleId, departmentId])
+  @@map("membership_role_departments")
+}
+
+/// An extra permission given directly to one member, on top of their roles.
+model MembershipPermission {
+  id           String                           @id @default(uuid()) @db.Uuid
+  companyId    String                           @db.Uuid
+  membershipId String                           @db.Uuid
+  /// Key from src/auth/permissions.ts.
+  permission   String
+  scope        PermissionScope
+  createdBy    String?                          @db.Uuid
+  createdAt    DateTime                         @default(now()) @db.Timestamptz(3)
+  membership   Membership                       @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+  locations    MembershipPermissionLocation[]
+  departments  MembershipPermissionDepartment[]
+
+  @@unique([membershipId, permission])
+  @@map("membership_permissions")
+}
+
+model MembershipPermissionLocation {
+  membershipPermissionId String               @db.Uuid
+  companyId              String               @db.Uuid
+  locationId             String               @db.Uuid
+  membershipPermission   MembershipPermission @relation(fields: [membershipPermissionId], references: [id], onDelete: Cascade)
+  location               WorkLocation         @relation(fields: [companyId, locationId], references: [companyId, id], onDelete: Restrict)
+
+  @@id([membershipPermissionId, locationId])
+  @@map("membership_permission_locations")
+}
+
+model MembershipPermissionDepartment {
+  membershipPermissionId String               @db.Uuid
+  companyId              String               @db.Uuid
+  departmentId           String               @db.Uuid
+  membershipPermission   MembershipPermission @relation(fields: [membershipPermissionId], references: [id], onDelete: Cascade)
+  department             Department           @relation(fields: [companyId, departmentId], references: [companyId, id], onDelete: Restrict)
+
+  @@id([membershipPermissionId, departmentId])
+  @@map("membership_permission_departments")
 }
 
 model User {
@@ -83,6 +198,7 @@ model Company {
   attendanceAdjustments       AttendanceAdjustment[]
   attendanceAdjustmentEvents  AttendanceAdjustmentEvent[]
   payrollAdjustments          PayrollAdjustment[]
+  roles                       Role[]
 
   @@map("companies")
 }
@@ -93,7 +209,10 @@ model Membership {
   companyId  String    @db.Uuid
   employeeId String?   @db.Uuid
   employee   Employee? @relation(fields: [companyId, employeeId], references: [companyId, id], onDelete: Restrict)
-  roles      Role[]
+  /// Owners hold every permission. At least one active owner per company.
+  isOwner    Boolean   @default(false)
+  roleAssignments  MembershipRole[]
+  extraPermissions MembershipPermission[]
   active     Boolean   @default(true)
   user       User      @relation(fields: [userId], references: [id], onDelete: Restrict)
   company    Company   @relation(fields: [companyId], references: [id], onDelete: Restrict)
@@ -282,6 +401,8 @@ model Department {
   employees          Employee[]
   positions          Position[]
   overtimeRequests   OvertimeRequest[]
+  roleAssignmentCoverage  MembershipRoleDepartment[]
+  permissionGrantCoverage MembershipPermissionDepartment[]
 
   @@unique([companyId, id])
   @@unique([companyId, code])
@@ -340,6 +461,8 @@ model WorkLocation {
   active       Boolean    @default(true)
   company      Company    @relation(fields: [companyId], references: [id], onDelete: Restrict)
   employees    Employee[]
+  roleAssignmentCoverage  MembershipRoleLocation[]
+  permissionGrantCoverage MembershipPermissionLocation[]
 
   @@unique([companyId, id])
   @@unique([companyId, code])
@@ -955,6 +1078,8 @@ model PayrollRun {
   month                      Int
   status                     PayrollStatus               @default(DRAFT)
   createdBy                  String                      @db.Uuid
+  calculatedBy               String?                     @db.Uuid
+  calculatedAt               DateTime?                   @db.Timestamptz(3)
   approvedBy                 String?                     @db.Uuid
   approvedAt                 DateTime?                   @db.Timestamptz(3)
   publishedAt                DateTime?                   @db.Timestamptz(3)

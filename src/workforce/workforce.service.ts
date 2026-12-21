@@ -1,6 +1,8 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Membership, Prisma } from '@prisma/client';
 import { Database } from '../database.module';
+import { Actor, covers } from '../auth/access';
+import { AccessService } from '../auth/access.service';
 import { audit, dateOnly, dateString, fail } from '../common/domain';
 import {
   HolidayQueryDto,
@@ -58,7 +60,10 @@ function publicHolidayResponse<T extends { states?: unknown }>(data: T) {
 
 @Injectable()
 export class WorkforceService {
-  constructor(private db: Database) {}
+  constructor(
+    private db: Database,
+    private access: AccessService = new AccessService(db),
+  ) {}
   async locations(m: Membership, q: LocationQueryDto) {
     const search = q.search?.trim();
     const state = q.state?.trim().toUpperCase();
@@ -585,7 +590,12 @@ export class WorkforceService {
       return { data: publicHolidayResponse(data) };
     });
   }
-  async assign(m: Membership, id: string, dto: AssignmentDto) {
+  /**
+   * Changes manager, location or schedule. The guard has checked that
+   * employee.manage reaches the employee; they must stay inside that scope
+   * after the change (a new manager or location can move them out of it).
+   */
+  async assign(m: Membership, actor: Actor, id: string, dto: AssignmentDto) {
     return this.db.$transaction(
       async (tx) => {
         const employee = await tx.employee.findUnique({
@@ -621,6 +631,24 @@ export class WorkforceService {
           if (!manager) throw new NotFoundException('Manager not found.');
           managerId = manager.managerId;
         }
+        const scope = await this.access.coverage(actor, 'employee.manage', tx);
+        if (
+          !covers(scope, {
+            id,
+            managerId:
+              dto.managerId !== undefined ? dto.managerId : employee.managerId,
+            departmentId: employee.departmentId,
+            locationId:
+              dto.locationId !== undefined
+                ? dto.locationId
+                : employee.locationId,
+          })
+        )
+          fail(
+            'OUTSIDE_SCOPE',
+            'The employee would be outside the branches and departments you manage.',
+            403,
+          );
         const data = await tx.employee.update({
           where: { companyId_id: { companyId: m.companyId, id } },
           data: dto,

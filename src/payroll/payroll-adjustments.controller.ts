@@ -15,7 +15,7 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { Permission, TenantRequest } from '../auth/auth.decorators';
 import { PageDto } from '../common/page.dto';
 import {
   PayrollAdjustmentDto,
@@ -27,7 +27,7 @@ import { PayrollAdjustmentsService } from './payroll-adjustments.service';
 
 @ApiBearerAuth()
 @ApiTags('payroll-adjustments')
-@Roles('OWNER', 'HR', 'FINANCE')
+@Permission('payroll.run.prepare')
 @Controller('payroll/runs/:runId/adjustments')
 export class PayrollAdjustmentsController {
   constructor(private service: PayrollAdjustmentsService) {}
@@ -41,8 +41,9 @@ export class PayrollAdjustmentsController {
     @Param('runId', ParseUUIDPipe) runId: string,
     @Body() d: PayrollAdjustmentDto,
   ) {
-    return this.service.create(r.membership, runId, d);
+    return this.service.create(r.membership, runId, d, r.actor);
   }
+  @Permission('payroll.view')
   @Get()
   @ApiOkResponse({ type: PayrollAdjustmentsResponse })
   @ApiOperation({ summary: 'List corrections assigned to a later payroll run' })
@@ -64,6 +65,6 @@ export class PayrollAdjustmentsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: PayrollAdjustmentVoidDto,
   ) {
-    return this.service.void(r.membership, runId, id, d);
+    return this.service.void(r.membership, runId, id, d, r.actor);
   }
 }

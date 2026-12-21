@@ -15,7 +15,7 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { Permission, TenantRequest } from '../auth/auth.decorators';
 import { PageDto } from '../common/page.dto';
 import {
   CatalogResponseDto,
@@ -27,7 +27,7 @@ import { RulesService } from './rules.service';
 
 @ApiBearerAuth()
 @ApiTags('statutory-rules')
-@Roles('OWNER', 'HR', 'FINANCE')
+@Permission('statutory.view')
 @Controller('statutory/rulesets')
 export class RulesController {
   constructor(private service: RulesService) {}
@@ -40,7 +40,7 @@ export class RulesController {
     return this.service.catalog();
   }
   @Post('catalog/:key/import')
-  @Roles('OWNER')
+  @Permission('statutory.manage')
   @ApiOperation({
     summary: 'Import an inactive company draft; duplicate versions return 409',
   })
@@ -50,10 +50,12 @@ export class RulesController {
   @Get() list(@Req() r: TenantRequest, @Query() q: PageDto) {
     return this.service.list(r.membership, q);
   }
-  @Post() create(@Req() r: TenantRequest, @Body() d: RulesDto) {
+  @Permission('statutory.manage')
+  @Post()
+  create(@Req() r: TenantRequest, @Body() d: RulesDto) {
     return this.service.create(r.membership, d);
   }
-  @Post(':id/activate') @Roles('OWNER') activate(
+  @Post(':id/activate') @Permission('statutory.manage') activate(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
@@ -69,7 +71,7 @@ export class RulesController {
     return this.service.preview(r.membership, id, d.wages);
   }
   @Post(':id/retire')
-  @Roles('OWNER')
+  @Permission('statutory.manage')
   @ApiOperation({
     summary:
       'Deactivate a ruleset while retaining its source and parameters for historical calculations',

@@ -1,7 +1,10 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Membership, Prisma } from '@prisma/client';
 import { Database } from '../database.module';
-import { audit, dateOnly, fail, privileged } from '../common/domain';
+import { payrollEmployeeWhere } from './payroll-eligibility';
+import { audit, dateOnly, fail } from '../common/domain';
+import { Actor, covers, hasPermission } from '../auth/access';
+import { AccessService } from '../auth/access.service';
 import { PageDto, paginated } from '../common/page.dto';
 import { CalculationPreviewDto } from './calculation-preview.dto';
 import { CalculationPreviewService } from './calculation-preview.service';
@@ -28,7 +31,28 @@ export class PayrollExecutionService {
     private db: Database,
     private calculations: CalculationPreviewService,
     private numbering: NumberingService = new NumberingService(),
+    private access: AccessService = new AccessService(db),
   ) {}
+
+  /**
+   * The caller as payroll staff: payslip.view through any scope except OWN.
+   * Staff also see payslips hidden from employees (ADMINS_ONLY).
+   */
+  private staff(actor: Actor): Actor {
+    return {
+      ...actor,
+      grants: actor.grants.filter((grant) => grant.scope !== 'OWN'),
+    };
+  }
+
+  /** Employees see their own published payslip unless it is ADMINS_ONLY. */
+  private ownPayslipVisible(actor: Actor, employeeId: string, snapshot?: any) {
+    return (
+      actor.employeeId === employeeId &&
+      hasPermission(actor, 'payslip.view') &&
+      snapshot?.payslipSettings?.employeeVisibility !== 'ADMINS_ONLY'
+    );
+  }
 
   private async leaveBalances(
     tx: Prisma.TransactionClient,
@@ -197,16 +221,17 @@ export class PayrollExecutionService {
   ) {
     const ids = (
       key: 'claimSources' | 'overtimeSources' | 'commissionSources',
-    ) => [
-      ...new Set(
-        snapshots.flatMap((row) => {
-          const sources = (row.snapshot as any)?.input?.[key];
-          return Array.isArray(sources)
-            ? sources.map((source: any) => source.id).filter(Boolean)
-            : [];
-        }),
-      ),
-    ] as string[];
+    ) =>
+      [
+        ...new Set(
+          snapshots.flatMap((row) => {
+            const sources = (row.snapshot as any)?.input?.[key];
+            return Array.isArray(sources)
+              ? sources.map((source: any) => source.id).filter(Boolean)
+              : [];
+          }),
+        ),
+      ] as string[];
     const claimIds = ids('claimSources');
     const overtimeIds = ids('overtimeSources');
     const commissionIds = ids('commissionSources');
@@ -272,11 +297,7 @@ export class PayrollExecutionService {
             409,
           );
         const employees = await tx.employee.findMany({
-          where: {
-            companyId: m.companyId,
-            active: true,
-            joinedDate: { lt: new Date(Date.UTC(run.year, run.month, 1)) },
-          },
+          where: payrollEmployeeWhere(m.companyId, run.year, run.month),
           include: { department: true, position: true },
           orderBy: [{ employeeNo: 'asc' }, { id: 'asc' }],
           take: 5001,
@@ -289,7 +310,7 @@ export class PayrollExecutionService {
         if (!employees.length)
           fail(
             'PAYROLL_EMPLOYEES_REQUIRED',
-            'No active employees are eligible for this payroll run.',
+            'No employees are eligible for this payroll run.',
           );
         const company = await tx.company.findUniqueOrThrow({
           where: { id: m.companyId },
@@ -385,7 +406,11 @@ export class PayrollExecutionService {
         await this.linkSources(tx, m.companyId, runId, snapshots);
         const updated = await tx.payrollRun.update({
           where: { companyId_id: { companyId: m.companyId, id: runId } },
-          data: { status: 'CALCULATED' },
+          data: {
+            status: 'CALCULATED',
+            calculatedBy: m.userId,
+            calculatedAt: new Date(),
+          },
         });
         await audit(tx, m, 'PAYROLL_CALCULATED', runId);
         return this.executionResponse(updated, snapshots.length);
@@ -403,6 +428,15 @@ export class PayrollExecutionService {
             'INVALID_STATE',
             'Only a calculated payroll run can be approved.',
             409,
+          );
+        // Maker-checker: nobody approves a run they calculated. Owners are
+        // exempt so a company with a single administrator can run payroll.
+        // Runs calculated before calculatedBy existed have no maker.
+        if (run.calculatedBy === m.userId && !m.isOwner)
+          fail(
+            'PAYROLL_SELF_APPROVAL',
+            'Another administrator must approve a payroll run you calculated.',
+            403,
           );
         const count = await tx.payrollEmployee.count({
           where: { companyId: m.companyId, runId },
@@ -448,6 +482,8 @@ export class PayrollExecutionService {
           where: { companyId_id: { companyId: m.companyId, id: runId } },
           data: {
             status: 'DRAFT',
+            calculatedBy: null,
+            calculatedAt: null,
             approvedBy: null,
             approvedAt: null,
           },
@@ -540,24 +576,32 @@ export class PayrollExecutionService {
                       pageSize: payslipSettings.pageSize,
                       pageOrientation: payslipSettings.pageOrientation,
                       pdfFilenameFormat: payslipSettings.pdfFilenameFormat,
-                      passwordProtectedPdf: payslipSettings.passwordProtectedPdf,
+                      passwordProtectedPdf:
+                        payslipSettings.passwordProtectedPdf,
                       employeeVisibility: payslipSettings.employeeVisibility,
                       notifyEmployees: payslipSettings.notifyEmployees,
                       employeeDetails: payslipSettings.employeeDetails,
-                      departmentAndPosition: payslipSettings.departmentAndPosition,
+                      departmentAndPosition:
+                        payslipSettings.departmentAndPosition,
                       employmentType: payslipSettings.employmentType,
-                      payPeriodAndPaymentDate: payslipSettings.payPeriodAndPaymentDate,
+                      payPeriodAndPaymentDate:
+                        payslipSettings.payPeriodAndPaymentDate,
                       salaryAndEarnings: payslipSettings.salaryAndEarnings,
                       itemizedDeductions: payslipSettings.itemizedDeductions,
-                      employerContributions: payslipSettings.employerContributions,
+                      employerContributions:
+                        payslipSettings.employerContributions,
                       yearToDateTotals: payslipSettings.yearToDateTotals,
                       leaveBalance: payslipSettings.leaveBalance,
-                      employeeExpensesList: payslipSettings.employeeExpensesList,
-                      dailyAttendanceRecord: payslipSettings.dailyAttendanceRecord,
+                      employeeExpensesList:
+                        payslipSettings.employeeExpensesList,
+                      dailyAttendanceRecord:
+                        payslipSettings.dailyAttendanceRecord,
                       leaveList: payslipSettings.leaveList,
                       bankAccountDetails: payslipSettings.bankAccountDetails,
-                      maskBankAccountNumber: payslipSettings.maskBankAccountNumber,
-                      displayFooterMessage: payslipSettings.displayFooterMessage,
+                      maskBankAccountNumber:
+                        payslipSettings.maskBankAccountNumber,
+                      displayFooterMessage:
+                        payslipSettings.displayFooterMessage,
                       footerText: payslipSettings.footerText,
                     }
                   : null,
@@ -669,12 +713,13 @@ export class PayrollExecutionService {
     );
   }
 
-  private canReadPayslip(m: Membership, employeeId: string, snapshot?: any) {
-    if (
-      privileged(m, ['OWNER', 'HR', 'FINANCE']) ||
-      (m.employeeId === employeeId &&
-        snapshot?.payslipSettings?.employeeVisibility !== 'ADMINS_ONLY')
-    )
+  private async canReadPayslip(
+    actor: Actor,
+    employeeId: string,
+    snapshot?: any,
+  ) {
+    if (this.ownPayslipVisible(actor, employeeId, snapshot)) return;
+    if (await this.access.canFor(this.staff(actor), 'payslip.view', employeeId))
       return;
     throw new NotFoundException();
   }
@@ -968,7 +1013,13 @@ export class PayrollExecutionService {
     };
   }
 
-  async payslips(m: Membership, runId: string, q: PageDto) {
+  /** Published payslips of the run that the caller's payslip.view reaches. */
+  async payslips(m: Membership, actor: Actor, runId: string, q: PageDto) {
+    const staffScope = await this.access.coverage(
+      this.staff(actor),
+      'payslip.view',
+    );
+    const reach = await this.access.employeeWhere(actor, 'payslip.view');
     return this.db.$transaction(async (tx) => {
       const run = await this.run(tx, m, runId);
       if (!['PUBLISHED', 'PAID'].includes(run.status))
@@ -977,14 +1028,10 @@ export class PayrollExecutionService {
           'Payslips are available after publication.',
           409,
         );
-      if (!privileged(m, ['OWNER', 'HR', 'FINANCE']) && !m.employeeId)
-        return paginated([], 0, q);
-      const where = {
+      const where: Prisma.PayrollEmployeeWhereInput = {
         companyId: m.companyId,
         runId,
-        ...(!privileged(m, ['OWNER', 'HR', 'FINANCE']) && m.employeeId
-          ? { employeeId: m.employeeId }
-          : {}),
+        employee: { is: reach },
       };
       const [rows, total] = await Promise.all([
         tx.payrollEmployee.findMany({
@@ -996,26 +1043,26 @@ export class PayrollExecutionService {
         }),
         tx.payrollEmployee.count({ where }),
       ]);
-      const visibleRows = rows.filter((row) => {
-        try {
-          this.canReadPayslip(m, row.employeeId, row.snapshot);
-          return true;
-        } catch {
-          return false;
-        }
-      });
+      const visibleRows = rows.filter(
+        (row) =>
+          covers(staffScope, row.employee) ||
+          this.ownPayslipVisible(actor, row.employeeId, row.snapshot),
+      );
       return paginated(
         visibleRows.map((row) => this.payslipData(row, run)),
-        privileged(m, ['OWNER', 'HR', 'FINANCE']) || visibleRows.length
-          ? total
-          : 0,
+        total - (rows.length - visibleRows.length),
         q,
       );
     });
   }
 
-  async payslip(m: Membership, runId: string, employeeId: string) {
-    this.canReadPayslip(m, employeeId);
+  async payslip(
+    m: Membership,
+    actor: Actor,
+    runId: string,
+    employeeId: string,
+  ) {
+    await this.canReadPayslip(actor, employeeId);
     const result = await this.db.$transaction(async (tx) => {
       const run = await this.run(tx, m, runId);
       if (!['PUBLISHED', 'PAID'].includes(run.status))
@@ -1035,14 +1082,19 @@ export class PayrollExecutionService {
         include: { employee: true },
       });
       if (!row) throw new NotFoundException();
-      this.canReadPayslip(m, employeeId, row.snapshot);
+      await this.canReadPayslip(actor, employeeId, row.snapshot);
       return { data: this.payslipData(row, run) };
     });
     return result;
   }
 
-  async payslipPdf(m: Membership, runId: string, employeeId: string) {
-    this.canReadPayslip(m, employeeId);
+  async payslipPdf(
+    m: Membership,
+    actor: Actor,
+    runId: string,
+    employeeId: string,
+  ) {
+    await this.canReadPayslip(actor, employeeId);
     return this.db.$transaction(async (tx) => {
       const run = await this.run(tx, m, runId);
       if (!['PUBLISHED', 'PAID'].includes(run.status))
@@ -1062,7 +1114,7 @@ export class PayrollExecutionService {
         include: { employee: true },
       });
       if (!row) throw new NotFoundException();
-      this.canReadPayslip(m, employeeId, row.snapshot);
+      await this.canReadPayslip(actor, employeeId, row.snapshot);
       const document = this.payslipData(row, run);
       if (document.payslipSettings?.passwordProtectedPdf)
         fail(

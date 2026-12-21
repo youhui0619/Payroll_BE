@@ -6,14 +6,35 @@ const membership = {
   userId: 'user',
   companyId: 'company',
   employeeId: 'employee',
-  roles: ['EMPLOYEE'],
+  isOwner: false,
   active: true,
 } as any;
 
+const grant = (permission: string, scope: string) => ({
+  permission: permission as never,
+  scope: scope as never,
+  locationIds: [],
+  departmentIds: [],
+});
+const actorOf = (m: any, grants: ReturnType<typeof grant>[]) => ({
+  membershipId: m.id,
+  companyId: m.companyId,
+  userId: m.userId,
+  employeeId: m.employeeId,
+  isOwner: false,
+  grants,
+});
+/** An employee who may submit their own overtime. */
+const self = actorOf(membership, [grant('overtime.apply', 'OWN')]);
+
 function database() {
   const db: any = {
-    employee: { findFirst: jest.fn() },
-    membership: { findFirst: jest.fn() },
+    employee: { findFirst: jest.fn(), count: jest.fn() },
+    department: { findMany: jest.fn().mockResolvedValue([]) },
+    membership: {
+      findFirst: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     payrollSettings: { findUnique: jest.fn() },
     overtimeRequest: {
       create: jest.fn(),
@@ -80,7 +101,7 @@ describe('OvertimeService', () => {
       files: [],
     }));
 
-    const result = await new OvertimeService(db).create(membership, {
+    const result = await new OvertimeService(db).create(membership, self, {
       requestDate: '2026-10-05',
       overtimeDate: '2026-10-03',
       overtimeType: 'NORMAL_WORKING_DAY',
@@ -98,8 +119,8 @@ describe('OvertimeService', () => {
           earningCode: 'OT',
           hourlyRateMultiplier: expect.any(Prisma.Decimal),
           status: 'PENDING',
-          approvalStage: 'MANAGER',
-          pendingApproverMembershipId: 'manager-membership',
+          approvalStage: null,
+          pendingApproverMembershipId: null,
         }),
       }),
     );
@@ -116,7 +137,7 @@ describe('OvertimeService', () => {
     expect(result.data).not.toHaveProperty('departmentName');
   });
 
-  it('auto-approves when HR creates for another employee without a manager', async () => {
+  it('auto-approves overtime entered by a holder of overtime.skip_approval', async () => {
     const db = database();
     db.employee.findFirst.mockResolvedValue({
       id: 'employee',
@@ -137,13 +158,17 @@ describe('OvertimeService', () => {
       files: [],
     }));
 
+    const hrMember = {
+      ...membership,
+      userId: 'hr-user',
+      employeeId: 'hr-employee',
+    };
     const result = await new OvertimeService(db).create(
-      {
-        ...membership,
-        userId: 'hr-user',
-        employeeId: 'hr-employee',
-        roles: ['HR'],
-      },
+      hrMember,
+      actorOf(hrMember, [
+        grant('overtime.apply_on_behalf', 'COMPANY'),
+        grant('overtime.skip_approval', 'COMPANY'),
+      ]),
       {
         employeeId: 'employee',
         requestDate: '2026-10-05',
@@ -163,7 +188,7 @@ describe('OvertimeService', () => {
     });
   });
 
-  it('routes a self-created request without a manager to HR approval', async () => {
+  it('keeps your own request pending in a single approval step', async () => {
     const db = database();
     db.employee.findFirst.mockResolvedValue({
       id: 'employee',
@@ -184,7 +209,7 @@ describe('OvertimeService', () => {
       files: [],
     }));
 
-    const result = await new OvertimeService(db).create(membership, {
+    const result = await new OvertimeService(db).create(membership, self, {
       requestDate: '2026-10-05',
       overtimeDate: '2026-10-03',
       overtimeType: 'NORMAL_WORKING_DAY',
@@ -196,7 +221,7 @@ describe('OvertimeService', () => {
 
     expect(result.data).toMatchObject({
       status: 'PENDING',
-      approvalStage: 'HR',
+      approvalStage: null,
       decidedBy: null,
     });
   });
@@ -220,7 +245,7 @@ describe('OvertimeService', () => {
     });
 
     await expect(
-      new OvertimeService(db).create(membership, {
+      new OvertimeService(db).create(membership, self, {
         requestDate: '2026-10-05',
         overtimeDate: '2026-10-05',
         overtimeType: 'NORMAL_WORKING_DAY',
@@ -264,7 +289,7 @@ describe('OvertimeService', () => {
       files: [],
     }));
 
-    const result = await new OvertimeService(db).create(membership, {
+    const result = await new OvertimeService(db).create(membership, self, {
       requestDate: '2026-10-06',
       overtimeDate: '2026-10-06',
       overtimeType: 'NORMAL_WORKING_DAY',
@@ -287,9 +312,13 @@ describe('OvertimeService', () => {
       employee: { managerId: 'employee' },
     });
     db.auditEvent.findFirst.mockResolvedValue({ id: 'creation-audit' });
+    db.employee.count.mockResolvedValue(1);
+    const manager = actorOf(membership, [
+      grant('overtime.approve', 'DIRECT_REPORTS'),
+    ]);
 
     await expect(
-      new OvertimeService(db).decide(membership, 'overtime', {
+      new OvertimeService(db).decide(membership, manager, 'overtime', {
         decision: 'APPROVE',
       }),
     ).rejects.toMatchObject({
@@ -313,7 +342,7 @@ describe('OvertimeService', () => {
     });
 
     await expect(
-      new OvertimeService(db).create(membership, {
+      new OvertimeService(db).create(membership, self, {
         requestDate: '2026-10-05',
         overtimeDate: '2026-10-03',
         overtimeType: 'NORMAL_WORKING_DAY',

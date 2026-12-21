@@ -176,6 +176,46 @@ Attendance self-service includes `POST /api/v1/attendance/adjustments` and `GET 
 
 OWNER/HR can run leave accruals with `POST /api/v1/leave/accruals/run` and `{ "year": 2026 }`. The run uses the policy’s grant method, default/service-tier entitlement and eligibility settings, credits annual grants in full on the first eligible date, calculates earned monthly or service-anniversary grants, and carries prior-year balances according to `NONE`, `LIMITED`, `UNLIMITED` or `HR_REVIEW`. Carry-forward caps use `maximumCarryForward`; HR-review carry is intentionally not auto-posted. Each ledger entry has a deterministic key, so rerunning a year does not duplicate balances. The command is audited; scheduling and expiry jobs remain future work.
 
+## Roles and permissions
+
+Access comes only from company-defined roles built from permissions, extra per-member permissions and the owner flag; no code checks role names. The design and use cases are in `docs/rbac-plan.md`.
+
+- **Permissions** are fixed in code: `src/auth/permissions.ts`.
+- **Roles** (`roles`, `role_permissions`) are per company and editable. Each permission in a role has a scope: `OWN`, `DIRECT_REPORTS`, `HEADED_DEPARTMENTS`, `ASSIGNED` or `COMPANY`.
+- **Assignments** (`membership_roles`) give a member a role. For `ASSIGNED` scope, the assignment can be limited to selected work locations (branches) and/or departments (sub-departments included); none selected means all.
+- **Extra permissions** (`membership_permissions`) add grants to one member on top of their roles.
+- **Owner** is `company_memberships.isOwner`. Owners hold every permission.
+
+Endpoints declare what they need:
+
+- `@Permission(...)`: the permission company-wide. Used for every endpoint that was admin-only.
+- `@ScopedPermission(...)`: the permission at any scope; the service limits the result (applying, approval queues, decisions, payslips).
+- `@OwnPermission(...)`: the permission must cover your own record (`me` endpoints, clock in/out).
+- `@EmployeePermission(param, ...)`: the permission must reach the employee in that route parameter (404 otherwise).
+- No decorator: login only (auth, notifications, files).
+
+Management APIs:
+
+- `GET /api/v1/permissions`: the permission catalog with each permission's allowed scopes.
+- `GET|POST /api/v1/roles`, `GET|PATCH|DELETE /api/v1/roles/:id`, `PUT /api/v1/roles/:id/permissions` (`role.manage`). A role still assigned cannot be deleted; deactivate it instead.
+- `PUT /api/v1/memberships/:id/roles` with `[{ roleId, locationIds, departmentIds }]` and `PUT /api/v1/memberships/:id/permissions` (`user.manage`). Nobody changes their own access, and only owners change an owner's.
+- `PATCH /api/v1/memberships/:id/owner` `{ isOwner }`: owners only; at least one active owner remains.
+- Non-owners can only grant permissions they hold, and company-wide unless the grant is `OWN`. They cannot issue a password reset for a member with more access than themselves.
+- `POST /api/v1/auth/login` and `GET /api/v1/auth/me` return `isOwner`, `roles`, `extraPermissions` and the effective `permissions`. The legacy `roles` string list is gone.
+- New employee logins (invitation or `POST /employees/:id/account`) get the roles marked `defaultForNewUsers`.
+
+Apply the role migrations to an existing database (PostgreSQL 13+), with the backend stopped, before deploying this code: `20261216100000_add_dynamic_roles`, `20261221100000_add_skip_approval_permissions` and `20261221120000_drop_legacy_membership_roles`. Without them, existing users have no roles and only owners can use the API.
+
+```powershell
+npx prisma migrate deploy
+```
+
+```powershell
+npm run db:generate
+```
+
+The migration only adds tables and columns. It gives every company the starter roles `hr`, `employee` and `line_manager` (ordinary roles the company may edit or delete), sets `isOwner` for OWNER members, gives HR and FINANCE members `hr`, gives every member linked to an employee `employee`, and gives members who manage active employees `line_manager`. `20261221100000_add_skip_approval_permissions` gives existing `hr` roles the four `*.skip_approval` permissions. `20261221120000_drop_legacy_membership_roles` then drops the old `company_memberships.roles` column and the `"Role"` enum; run it only after `add_dynamic_roles` has copied owners into `isOwner`. `npm run db:seed` creates the starter roles for a newly seeded company.
+
 ## Later schema changes
 
 Keep `prisma/schema.prisma` and new migration files in sync. Preserve the existing init and all later migrations, including their check constraints and partial indexes. Do not consolidate migration history or rewrite applied SQL. The user ended the single-init workflow on 2026-11-23.
@@ -496,6 +536,15 @@ The payroll lifecycle is now explicit:
 In-app notifications are available at `GET /api/v1/notifications` with `unreadOnly=true`, `PATCH /api/v1/notifications/:id/read`, and `POST /api/v1/notifications/read-all`. Results are scoped to the authenticated user and company. Payslip publication emits one idempotent `PAYSLIP_PUBLISHED` notification to the linked employee; leave and claim decisions emit settings-aware `LEAVE_DECISION` and `CLAIM_DECISION` events. Invitation/approval-queue events and email delivery remain behind future adapters.
 
 Leave and claim submission now also emit settings-aware `LEAVE_APPROVAL_REQUIRED` and `CLAIM_APPROVAL_REQUIRED` notifications to the assigned reporting manager. When a manager advances a request to the next step, the active OWNER/HR or OWNER/FINANCE memberships receive one deduplicated notification for that step. These notifications are written in the same transaction as the state change, carry the request as `sourceType`/`sourceId`, and do not send email.
+
+#### Leavers and self-pay safeguards
+
+Apply the `20261215120000_add_payroll_run_calculated_by` migration to an existing database with `npx prisma migrate deploy`, then run `npm run db:generate` (stop the backend first on Windows).
+
+- **Leavers are paid for their last month.** `resignationDate` is the last day of employment, inclusive. An employee who was resigned, terminated or retired stays on that month's run even though the lifecycle command made them inactive. Their salary is prorated to that day, and approved unpaid leave after it is ignored. Later months exclude them. Manual inputs, corrections, claims and overtime for a leaver are accepted in their last month.
+- **No self-pay changes.** HR and FINANCE cannot change pay on their own employee record. This covers salary history, payroll inputs, later-period corrections, commissions, and these `PATCH /employees/:id` fields: salary, bank, statutory, overtime, leave entitlement, manager, status and dates. They can still edit their own personal, address and emergency-contact fields. The error is `403 SELF_PAY_CHANGE_FORBIDDEN`. OWNER is exempt, because a company may have no one else to set the owner's pay.
+- **Maker-checker on approval.** Calculation records `calculatedBy`/`calculatedAt`. HR or FINANCE cannot approve a run they calculated (`403 PAYROLL_SELF_APPROVAL`), and reopen clears both fields. OWNER is exempt so a single-administrator company can run payroll. Runs calculated before this migration have no recorded calculator and can be approved as before.
+- Nobody, including OWNER, can approve a commission for themselves. This matches leave, claims and overtime.
 
 Calculation runs in one serializable transaction; a failed employee blocks the status change. Snapshots retain the resolved source lines, statutory traces, PCB review, tax-period values, company and employee display data. `GET /api/v1/payroll/runs/:id/payslips` and `.../payslips/:employeeId` expose FE-shaped payslip data only after publication. OWNER/HR/FINANCE can read a run; an EMPLOYEE can read only their own row. Numeric amounts are returned for the current FE payslip model, while persisted calculation/source traces remain decimal strings. Reopen is a pre-publication correction primitive; finalized-period corrections still require a later-period adjustment workflow. `GET .../payslips/:employeeId/pdf` returns a tenant-authorized PDF attachment and audits the download; configured password-protected PDFs fail closed until an encryption adapter is installed. Bank files and statutory submission exports remain outside this MVP slice.
 

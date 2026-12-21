@@ -1,4 +1,7 @@
 import { Injectable } from '@nestjs/common';
+import { assignDefaultRoles } from './grants';
+import { Actor, canGrant } from './access';
+import { accessSelect, grantsOf } from './access.service';
 import { Membership, Prisma } from '@prisma/client';
 import { createHash, randomBytes } from 'node:crypto';
 import { Database } from '../database.module';
@@ -173,9 +176,14 @@ export class AccountTokensService {
           companyId: token.companyId,
           userId: user.id,
           employeeId: token.employeeId,
-          roles: ['EMPLOYEE'],
         },
       });
+      const roles = await assignDefaultRoles(
+        tx,
+        token.companyId,
+        membership.id,
+        null,
+      );
       await tx.accountToken.update({
         where: { id: token.id },
         data: { consumedAt: new Date() },
@@ -195,7 +203,7 @@ export class AccountTokensService {
           membershipId: membership.id,
           employeeId: token.employeeId,
           email: token.email,
-          roles: membership.roles,
+          roles,
         },
       };
     }, serializable);
@@ -203,6 +211,7 @@ export class AccountTokensService {
 
   async issuePasswordReset(
     m: Membership,
+    actor: Actor,
     membershipId: string,
     expiresInHours = 1,
   ) {
@@ -217,10 +226,25 @@ export class AccountTokensService {
           userId: true,
           employeeId: true,
           user: { select: { email: true, active: true } },
+          ...accessSelect,
         },
       });
       if (!membership)
         fail('MEMBERSHIP_NOT_FOUND', 'Active membership not found.', 404);
+      // The issuer receives the reset token, so it hands over the account:
+      // only for members whose access the issuer could grant themselves.
+      if (
+        !actor.isOwner &&
+        (membership.isOwner ||
+          grantsOf(membership).some(
+            (grant) => !canGrant(actor, grant.permission, grant.scope),
+          ))
+      )
+        fail(
+          'RESET_NOT_ALLOWED',
+          'You cannot reset the password of a member with more access than you.',
+          403,
+        );
       if (!membership.user.active)
         fail('ACCOUNT_INACTIVE', 'The target account is inactive.', 422);
       await tx.accountToken.updateMany({

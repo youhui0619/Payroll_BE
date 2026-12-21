@@ -1,7 +1,13 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Membership, Prisma } from '@prisma/client';
 import { Database } from '../database.module';
-import { audit, fail } from '../common/domain';
+import { isPayrollEligible } from './payroll-eligibility';
+import {
+  audit,
+  fail,
+  forbidSelfPayChange,
+  SelfPayActor,
+} from '../common/domain';
 import { PageDto, paginated } from '../common/page.dto';
 import { payrollPeriod } from './payroll.service';
 import { PayrollInputDto, VoidPayrollInputDto } from './payroll-inputs.dto';
@@ -27,7 +33,13 @@ export class PayrollInputsService {
       );
     return run;
   }
-  async create(m: Membership, runId: string, d: PayrollInputDto) {
+  async create(
+    m: Membership,
+    runId: string,
+    d: PayrollInputDto,
+    actor?: SelfPayActor,
+  ) {
+    forbidSelfPayChange(m, d.employeeId, actor);
     if (['BASIC', 'UNPAID_LEAVE'].includes(d.componentCode))
       fail(
         'RESERVED_PAYROLL_COMPONENT',
@@ -84,8 +96,8 @@ export class PayrollInputsService {
           where: { companyId_id: { companyId: m.companyId, id: d.employeeId } },
         });
         if (!employee) throw new NotFoundException();
-        const { start, next } = payrollPeriod(run.year, run.month);
-        if (!employee.active || employee.joinedDate >= next)
+        const { start } = payrollPeriod(run.year, run.month);
+        if (!isPayrollEligible(employee, run.year, run.month))
           fail(
             'EMPLOYEE_NOT_ELIGIBLE',
             'Employee is not eligible for this payroll period.',
@@ -132,7 +144,13 @@ export class PayrollInputsService {
       { isolationLevel: 'Serializable' },
     );
   }
-  async void(m: Membership, runId: string, id: string, d: VoidPayrollInputDto) {
+  async void(
+    m: Membership,
+    runId: string,
+    id: string,
+    d: VoidPayrollInputDto,
+    actor?: SelfPayActor,
+  ) {
     if (!d.reason.trim())
       fail('INVALID_PAYROLL_INPUT', 'A nonblank void reason is required.', 400);
     return this.db.$transaction(
@@ -142,6 +160,7 @@ export class PayrollInputsService {
           where: { id, companyId: m.companyId, runId },
         });
         if (!input) throw new NotFoundException();
+        forbidSelfPayChange(m, input.employeeId, actor);
         if (input.voidedAt) {
           if (input.voidReason !== d.reason.trim())
             fail(

@@ -9,6 +9,7 @@ import { IsEmail, IsString, MaxLength, MinLength } from 'class-validator';
 import { Prisma } from '@prisma/client';
 import { Database } from '../database.module';
 import { hashPassword } from '../auth/password';
+import { assignDefaultRoles } from '../auth/grants';
 
 export class CreateEmployeeAccountDto {
   @ApiProperty({ example: 'employee@example.com' })
@@ -31,6 +32,7 @@ export class EmployeeAccountsService {
     companyId: string,
     employeeId: string,
     dto: CreateEmployeeAccountDto,
+    createdBy: string | null = null,
   ) {
     // Hash outside the transaction so password derivation does not hold database locks.
     const passwordHash = await hashPassword(dto.password);
@@ -53,15 +55,21 @@ export class EmployeeAccountsService {
           );
         const user = await tx.user.create({ data: { email, passwordHash } });
         const membership = await tx.membership.create({
-          data: { companyId, employeeId, userId: user.id, roles: ['EMPLOYEE'] },
+          data: { companyId, employeeId, userId: user.id },
         });
+        const roles = await assignDefaultRoles(
+          tx,
+          companyId,
+          membership.id,
+          createdBy,
+        );
         return {
           data: {
             userId: user.id,
             membershipId: membership.id,
             employeeId,
             email,
-            roles: membership.roles,
+            roles,
           },
         };
       },

@@ -10,7 +10,11 @@ import {
   Req,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiTags } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import {
+  EmployeePermission,
+  Permission,
+  TenantRequest,
+} from '../auth/auth.decorators';
 import {
   HolidayQueryDto,
   LocationDto,
@@ -32,7 +36,7 @@ import { EMPLOYMENT_TYPES } from './employment-types';
 
 @ApiBearerAuth()
 @ApiTags('workforce-settings')
-@Roles('OWNER', 'HR')
+@Permission('organization.manage', 'employee.view', 'user.manage', 'user.view')
 @Controller()
 export class WorkforceController {
   constructor(private service: WorkforceService) {}
@@ -52,20 +56,23 @@ export class WorkforceController {
   ) {
     return this.service.location(r.membership, id);
   }
-  @Post('work-locations') location(
-    @Req() r: TenantRequest,
-    @Body() d: LocationDto,
-  ) {
+  @Permission('organization.manage')
+  @Post('work-locations')
+  location(@Req() r: TenantRequest, @Body() d: LocationDto) {
     return this.service.createLocation(r.membership, d);
   }
-  @Patch('work-locations/:id') updateLocation(
+  @Permission('organization.manage')
+  @Patch('work-locations/:id')
+  updateLocation(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: UpdateLocationDto,
   ) {
     return this.service.updateLocation(r.membership, id, d);
   }
-  @Post('work-locations/:id/deactivate') deactivateLocation(
+  @Permission('organization.manage')
+  @Post('work-locations/:id/deactivate')
+  deactivateLocation(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
@@ -82,17 +89,18 @@ export class WorkforceController {
   ) {
     return this.service.schedule(r.membership, id);
   }
-  @Post('work-schedules') schedule(
-    @Req() r: TenantRequest,
-    @Body() d: ScheduleDto,
-  ) {
+  @Permission('organization.manage')
+  @Post('work-schedules')
+  schedule(@Req() r: TenantRequest, @Body() d: ScheduleDto) {
     return this.service.createSchedule(r.membership, d);
   }
+  @Permission('organization.manage')
   @Patch('work-schedules')
   @ApiOkResponse({ type: WorkingScheduleMapResponseDto })
   updateSchedules(@Req() r: TenantRequest, @Body() d: WorkingScheduleMapDto) {
     return this.service.updateSchedules(r.membership, d);
   }
+  @Permission('organization.manage')
   @Patch('work-schedules/:employmentType')
   @ApiOkResponse({ type: WorkingScheduleMapResponseDto })
   updateSchedule(
@@ -102,7 +110,9 @@ export class WorkforceController {
   ) {
     return this.service.updateSchedule(r.membership, employmentType, d);
   }
-  @Post('work-schedules/:id/deactivate') deactivateSchedule(
+  @Permission('organization.manage')
+  @Post('work-schedules/:id/deactivate')
+  deactivateSchedule(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
@@ -120,30 +130,35 @@ export class WorkforceController {
   ) {
     return this.service.holiday(r.membership, id);
   }
-  @Post('public-holidays') holiday(
-    @Req() r: TenantRequest,
-    @Body() d: HolidayDto,
-  ) {
+  @Permission('organization.manage')
+  @Post('public-holidays')
+  holiday(@Req() r: TenantRequest, @Body() d: HolidayDto) {
     return this.service.createHoliday(r.membership, d);
   }
-  @Patch('public-holidays/:id') updateHoliday(
+  @Permission('organization.manage')
+  @Patch('public-holidays/:id')
+  updateHoliday(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: UpdateHolidayDto,
   ) {
     return this.service.updateHoliday(r.membership, id, d);
   }
-  @Post('public-holidays/:id/deactivate') deactivateHoliday(
+  @Permission('organization.manage')
+  @Post('public-holidays/:id/deactivate')
+  deactivateHoliday(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.service.deactivateHoliday(r.membership, id);
   }
-  @Patch('employees/:id/assignment') assign(
+  @EmployeePermission('id', 'employee.manage')
+  @Patch('employees/:id/assignment')
+  assign(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: AssignmentDto,
   ) {
-    return this.service.assign(r.membership, id, d);
+    return this.service.assign(r.membership, r.actor, id, d);
   }
 }

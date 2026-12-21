@@ -10,7 +10,7 @@ import {
   Req,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { Permission, TenantRequest } from '../auth/auth.decorators';
 import {
   CompanyDto,
   DepartmentQueryDto,
@@ -24,7 +24,7 @@ import { OrganizationService } from './organization.service';
 
 @ApiBearerAuth()
 @ApiTags('company')
-@Roles('OWNER', 'HR')
+@Permission('company.manage', 'organization.manage')
 @Controller('company')
 export class CompanyController {
   constructor(private service: OrganizationService) {}
@@ -32,7 +32,7 @@ export class CompanyController {
     return this.service.company(req.membership.companyId);
   }
   @Patch()
-  @Roles('OWNER')
+  @Permission('company.manage')
   update(@Req() req: TenantRequest, @Body() dto: CompanyDto) {
     return this.service.updateCompany(req.membership.companyId, dto);
   }
@@ -40,7 +40,7 @@ export class CompanyController {
 
 @ApiBearerAuth()
 @ApiTags('departments')
-@Roles('OWNER', 'HR')
+@Permission('organization.manage', 'employee.view', 'user.manage', 'user.view')
 @Controller('departments')
 export class DepartmentController {
   constructor(private service: OrganizationService) {}
@@ -53,17 +53,23 @@ export class DepartmentController {
   ) {
     return this.service.department(req.membership.companyId, id);
   }
-  @Post() create(@Req() req: TenantRequest, @Body() dto: DepartmentDto) {
+  @Permission('organization.manage')
+  @Post()
+  create(@Req() req: TenantRequest, @Body() dto: DepartmentDto) {
     return this.service.createDepartment(req.membership.companyId, dto);
   }
-  @Patch(':id') update(
+  @Permission('organization.manage')
+  @Patch(':id')
+  update(
     @Req() req: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateDepartmentDto,
   ) {
     return this.service.updateDepartment(req.membership.companyId, id, dto);
   }
-  @Post(':id/deactivate') deactivate(
+  @Permission('organization.manage')
+  @Post(':id/deactivate')
+  deactivate(
     @Req() req: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {
@@ -73,14 +79,16 @@ export class DepartmentController {
 
 @ApiBearerAuth()
 @ApiTags('positions')
-@Roles('OWNER', 'HR')
+@Permission('organization.manage', 'employee.view', 'user.manage', 'user.view')
 @Controller('positions')
 export class PositionController {
   constructor(private service: OrganizationService) {}
   @Get() list(@Req() req: TenantRequest, @Query() q: PositionQueryDto) {
     return this.service.positions(req.membership.companyId, q);
   }
-  @Post() create(@Req() req: TenantRequest, @Body() dto: PositionDto) {
+  @Permission('organization.manage')
+  @Post()
+  create(@Req() req: TenantRequest, @Body() dto: PositionDto) {
     return this.service.createPosition(req.membership.companyId, dto);
   }
   @Get(':id') get(
@@ -89,14 +97,18 @@ export class PositionController {
   ) {
     return this.service.position(req.membership.companyId, id);
   }
-  @Patch(':id') update(
+  @Permission('organization.manage')
+  @Patch(':id')
+  update(
     @Req() req: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdatePositionDto,
   ) {
     return this.service.updatePosition(req.membership.companyId, id, dto);
   }
-  @Post(':id/deactivate') deactivate(
+  @Permission('organization.manage')
+  @Post(':id/deactivate')
+  deactivate(
     @Req() req: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
   ) {

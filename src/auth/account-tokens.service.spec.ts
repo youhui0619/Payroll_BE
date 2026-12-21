@@ -5,7 +5,7 @@ const actor = {
   id: 'membership',
   userId: 'owner',
   companyId: 'company',
-  roles: ['OWNER'],
+  isOwner: true,
 } as Membership;
 
 function database() {
@@ -24,6 +24,8 @@ function database() {
       updateMany: jest.fn(),
     },
     auditEvent: { create: jest.fn() },
+    role: { findMany: jest.fn().mockResolvedValue([]) },
+    membershipRole: { createMany: jest.fn() },
   };
   db.$transaction = jest.fn((fn: (tx: any) => unknown) => fn(db));
   return db;
@@ -88,8 +90,11 @@ describe('account invitation and reset tokens', () => {
     db.user.create.mockResolvedValue({ id: 'user' });
     db.membership.create.mockResolvedValue({
       id: 'membership',
-      roles: ['EMPLOYEE'],
+      isOwner: false,
     });
+    db.role.findMany.mockResolvedValue([
+      { id: 'employee-role', key: 'employee', name: 'Employee' },
+    ]);
     const result = await new AccountTokensService(db).activate({
       token: 'valid-token-value-that-is-long-enough',
       password: 'password123',
@@ -98,6 +103,22 @@ describe('account invitation and reset tokens', () => {
       userId: 'user',
       membershipId: 'membership',
       employeeId: 'employee',
+      roles: [{ id: 'employee-role', key: 'employee', name: 'Employee' }],
+    });
+    expect(db.role.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { companyId: 'company', active: true, defaultForNewUsers: true },
+      }),
+    );
+    expect(db.membershipRole.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          companyId: 'company',
+          membershipId: 'membership',
+          roleId: 'employee-role',
+          createdBy: null,
+        },
+      ],
     });
     expect(db.accountToken.update).toHaveBeenCalledWith({
       where: { id: 'token' },
@@ -118,5 +139,80 @@ describe('account invitation and reset tokens', () => {
       }),
     ).rejects.toMatchObject({ response: { code: 'INVALID_PASSWORD_RESET' } });
     expect(db.user.updateMany).not.toHaveBeenCalled();
+  });
+
+  describe('password reset hand-over', () => {
+    const target = (isOwner: boolean, permissions: object[]) => ({
+      id: 'target',
+      userId: 'target-user',
+      employeeId: null,
+      user: { email: 'target@example.com', active: true },
+      isOwner,
+      roleAssignments: [
+        {
+          id: 'a',
+          role: { id: 'r', key: 'r', name: 'R', active: true, permissions },
+          locations: [],
+          departments: [],
+        },
+      ],
+      extraPermissions: [],
+    });
+    const hrActor = {
+      membershipId: 'membership',
+      companyId: 'company',
+      userId: 'owner',
+      employeeId: null,
+      isOwner: false,
+      grants: [
+        {
+          permission: 'user.manage' as const,
+          scope: 'COMPANY' as const,
+          locationIds: [],
+          departmentIds: [],
+        },
+      ],
+    };
+
+    it('refuses a non-owner resetting an owner', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target(true, []));
+      await expect(
+        new AccountTokensService(db).issuePasswordReset(
+          actor,
+          hrActor,
+          'target',
+        ),
+      ).rejects.toMatchObject({ response: { code: 'RESET_NOT_ALLOWED' } });
+      expect(db.accountToken.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a non-owner resetting a member with access they lack', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(
+        target(false, [{ permission: 'role.manage', scope: 'COMPANY' }]),
+      );
+      await expect(
+        new AccountTokensService(db).issuePasswordReset(
+          actor,
+          hrActor,
+          'target',
+        ),
+      ).rejects.toMatchObject({ response: { code: 'RESET_NOT_ALLOWED' } });
+    });
+
+    it('lets a non-owner reset a member whose access they hold', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(
+        target(false, [{ permission: 'user.manage', scope: 'COMPANY' }]),
+      );
+      db.accountToken.create.mockResolvedValue({ id: 'token' });
+      await new AccountTokensService(db).issuePasswordReset(
+        actor,
+        hrActor,
+        'target',
+      );
+      expect(db.accountToken.create).toHaveBeenCalled();
+    });
   });
 });

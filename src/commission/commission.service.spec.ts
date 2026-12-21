@@ -6,15 +6,35 @@ const membership = {
   userId: 'user',
   companyId: 'company',
   employeeId: null,
-  roles: ['FINANCE'],
+  isOwner: false,
   active: true,
 } as any;
+
+const actor = (isOwner: boolean, grants: any[] = []) => ({
+  membershipId: 'membership',
+  companyId: 'company',
+  userId: 'user',
+  employeeId: null,
+  isOwner,
+  grants,
+});
+const owner = actor(true);
+/** May record commissions company-wide but not approve them. */
+const finance = actor(false, [
+  {
+    permission: 'commission.manage',
+    scope: 'COMPANY',
+    locationIds: [],
+    departmentIds: [],
+  },
+]);
 
 function database() {
   const db: any = {
     payrollSettings: { findUnique: jest.fn() },
     employee: { findFirst: jest.fn() },
     user: { findMany: jest.fn().mockResolvedValue([]) },
+    membership: { findMany: jest.fn().mockResolvedValue([]) },
     employeeCommission: {
       findUnique: jest.fn(),
       findMany: jest.fn(),
@@ -53,7 +73,7 @@ describe('CommissionService', () => {
       employee: { id: 'employee', employeeNo: 'EMP-001', name: 'Alex' },
     }));
 
-    const result = await new CommissionService(db, numbering as any).createRecord(membership, {
+    const result = await new CommissionService(db, numbering as any).createRecord(membership, finance, {
       employeeId: 'employee',
       amount: '1200.00',
       paymentMode: 'ONE_TIME',
@@ -88,6 +108,7 @@ describe('CommissionService', () => {
     const db = database();
     db.employeeCommission.findUnique.mockResolvedValue({
       id: 'record',
+      employeeId: 'employee',
       status: 'PENDING',
     });
     db.employeeCommission.update.mockResolvedValue({
@@ -100,7 +121,7 @@ describe('CommissionService', () => {
       updatedAt: new Date('2026-01-01'),
     });
 
-    const result = await new CommissionService(db, {} as any).cancelRecord(membership, 'record');
+    const result = await new CommissionService(db, {} as any).cancelRecord(membership, owner, 'record');
 
     expect(db.employeeCommission.update).toHaveBeenCalledWith(expect.objectContaining({
       data: { status: 'CANCELLED' },
@@ -117,7 +138,7 @@ describe('CommissionService', () => {
     });
 
     await expect(
-      new CommissionService(db, {} as any).cancelRecord(membership, 'record'),
+      new CommissionService(db, {} as any).cancelRecord(membership, owner, 'record'),
     ).rejects.toMatchObject({ status: 409 });
     expect(db.employeeCommission.update).not.toHaveBeenCalled();
   });
@@ -143,6 +164,7 @@ describe('CommissionService', () => {
 
     const result = await new CommissionService(db, {} as any).decideRecord(
       membership,
+      owner,
       'record',
       { decision: 'APPROVE' } as any,
     );

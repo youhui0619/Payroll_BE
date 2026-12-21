@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Database } from '../database.module';
-import { Membership } from '@prisma/client';
+import { Membership, Prisma } from '@prisma/client';
 import {
   audit,
   dateOnly,
@@ -122,7 +122,13 @@ export class AttendanceService {
       }),
     };
   }
-  async history(m: Membership, q: DateRangeDto, all = false) {
+  /** With `all`, sessions of every employee in `scope`; otherwise your own. */
+  async history(
+    m: Membership,
+    q: DateRangeDto,
+    all = false,
+    scope: Prisma.EmployeeWhereInput = {},
+  ) {
     const start = dateOnly(q.from),
       end = dateOnly(q.to);
     if (end < start || end.getTime() - start.getTime() > 31 * 86400000)
@@ -133,6 +139,7 @@ export class AttendanceService {
       where: {
         companyId: m.companyId,
         employeeId,
+        ...(all ? { employee: { is: scope } } : {}),
         date: { gte: start, lte: end },
       },
       orderBy: { clockIn: 'desc' },
@@ -159,11 +166,13 @@ export class AttendanceService {
     return this.calendar(m, q, true, employeeId);
   }
 
+  /** With `all`, the calendar of every active employee in `scope`; otherwise your own. */
   async calendar(
     m: Membership,
     q: AttendanceCalendarQueryDto,
     all = false,
     targetEmployeeId?: string,
+    scope: Prisma.EmployeeWhereInput = {},
   ) {
     const start = new Date(Date.UTC(q.year, q.month - 1, 1));
     const end = new Date(Date.UTC(q.year, q.month, 0));
@@ -188,7 +197,11 @@ export class AttendanceService {
           active: true,
         };
     const employees = await this.db.employee.findMany({
-      where: { companyId: m.companyId, ...employeeWhere },
+      where: {
+        companyId: m.companyId,
+        ...employeeWhere,
+        ...(employee ? {} : { AND: [scope] }),
+      },
       select: {
         id: true,
         employeeNo: true,

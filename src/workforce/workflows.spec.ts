@@ -1,16 +1,31 @@
 import { AttendanceService } from '../attendance/attendance.service';
 import { LeaveService, workingDays } from '../leave/leave.service';
+import { AccessService } from '../auth/access.service';
 import { ClaimsService } from '../claims/claims.service';
 import { Membership, Prisma } from '@prisma/client';
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 const member = {
   id: 'membership',
   userId: 'user',
   companyId: 'company',
   employeeId: 'employee',
-  roles: ['EMPLOYEE'],
+  isOwner: false,
   active: true,
 } as Membership;
+const act = (m: any) => ({
+  membershipId: m.id,
+  companyId: m.companyId,
+  userId: m.userId,
+  employeeId: m.employeeId,
+  // Admin fixtures (isOwner) stand for full access.
+  isOwner: !!m.isOwner,
+  grants: (['leave.view', 'leave.apply'] as const).map((permission) => ({
+    permission,
+    scope: 'OWN' as const,
+    locationIds: [],
+    departmentIds: [],
+  })),
+});
 function database() {
   const tx: any = {
     employee: {
@@ -18,13 +33,11 @@ function database() {
         id: 'employee',
         joinedDate: new Date('2026-01-01'),
       }),
-      findUniqueOrThrow: jest
-        .fn()
-        .mockResolvedValue({
-          id: 'employee',
-          active: true,
-          joinedDate: new Date('2020-01-01'),
-        }),
+      findUniqueOrThrow: jest.fn().mockResolvedValue({
+        id: 'employee',
+        active: true,
+        joinedDate: new Date('2020-01-01'),
+      }),
       findMany: jest.fn(),
       findUnique: jest.fn(),
       count: jest.fn(),
@@ -59,13 +72,11 @@ function database() {
     },
     leavePolicy: {
       findMany: jest.fn(),
-      findUniqueOrThrow: jest
-        .fn()
-        .mockResolvedValue({
-          id: 'policy',
-          paid: true,
-          entitlementGrantMethod: 'MANUAL',
-        }),
+      findUniqueOrThrow: jest.fn().mockResolvedValue({
+        id: 'policy',
+        paid: true,
+        entitlementGrantMethod: 'MANUAL',
+      }),
     },
     payrollRun: { count: jest.fn().mockResolvedValue(0) },
     leaveEvent: { create: jest.fn() },
@@ -276,7 +287,8 @@ describe('leave balances and decisions', () => {
     db.leaveRequest.groupBy.mockResolvedValue([]);
 
     const result = await new LeaveService(db).overview(
-      { ...member, roles: ['HR'] },
+      { ...member, isOwner: true },
+      act({ ...member, isOwner: true }),
       {
         page: 1,
         pageSize: 20,
@@ -350,14 +362,19 @@ describe('leave balances and decisions', () => {
     db.leaveRequest.count.mockResolvedValueOnce(1).mockResolvedValue(0);
 
     const result = await new LeaveService(db).list(
-      { ...member, roles: ['HR'] },
+      { ...member, isOwner: true },
+      act({ ...member, isOwner: true }),
       { page: 1, pageSize: 20, employeeId: 'employee' },
       true,
     );
 
     expect(db.leaveRequest.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { companyId: 'company', employeeId: 'employee' },
+        where: {
+          companyId: 'company',
+          employeeId: 'employee',
+          employee: { is: { companyId: 'company' } },
+        },
         skip: 0,
         take: 20,
       }),
@@ -383,7 +400,8 @@ describe('leave balances and decisions', () => {
     db.leaveRequest.count.mockResolvedValue(0);
 
     await new LeaveService(db).pending(
-      { ...member, roles: ['OWNER'] },
+      { ...member, isOwner: true },
+      act({ ...member, isOwner: true }),
       { page: 1, pageSize: 20 },
     );
 
@@ -421,7 +439,8 @@ describe('leave balances and decisions', () => {
     db.leaveRequest.count.mockResolvedValue(1);
 
     const result = await new LeaveService(db).pending(
-      { ...member, roles: ['OWNER'] },
+      { ...member, isOwner: true },
+      act({ ...member, isOwner: true }),
       { page: 1, pageSize: 20 },
     );
 
@@ -445,7 +464,8 @@ describe('leave balances and decisions', () => {
     db.leaveRequest.count.mockResolvedValue(0);
 
     await new LeaveService(db).pending(
-      { ...member, roles: ['OWNER'] },
+      { ...member, isOwner: true },
+      act({ ...member, isOwner: true }),
       { page: 1, pageSize: 20, statuses: ['APPROVED', 'REJECTED'] },
     );
 
@@ -485,7 +505,9 @@ describe('leave balances and decisions', () => {
     db.leaveLedger.groupBy.mockResolvedValue([]);
     db.leaveRequest.groupBy.mockResolvedValue([]);
 
-    const result = await new LeaveService(db).balance(member, { year: 2026 });
+    const result = await new LeaveService(db).balance(member, act(member), {
+      year: 2026,
+    });
 
     const policyQuery = db.leavePolicy.findMany.mock.calls[0][0];
     expect(policyQuery.where.AND[0].OR).toEqual([
@@ -506,7 +528,9 @@ describe('leave balances and decisions', () => {
     db.leaveLedger.groupBy.mockResolvedValue([]);
     db.leaveRequest.groupBy.mockResolvedValue([]);
 
-    const result = await new LeaveService(db).balance(member, { year: 2026 });
+    const result = await new LeaveService(db).balance(member, act(member), {
+      year: 2026,
+    });
 
     const policyQuery = db.leavePolicy.findMany.mock.calls[0][0];
     expect(policyQuery.where.AND[0]).toEqual({ code: { in: [] } });
@@ -521,12 +545,13 @@ describe('leave balances and decisions', () => {
       status: 'APPROVED',
     });
     await expect(
-      new LeaveService(db).cancel(member, 'leave'),
+      new LeaveService(db).cancel(member, act(member), 'leave'),
     ).rejects.toMatchObject({ response: { code: 'PAYROLL_PERIOD_LOCKED' } });
     db.leaveRequest.findUnique.mockResolvedValue(leave);
     await expect(
       new LeaveService(db).decide(
-        { ...member, employeeId: null, roles: ['HR'] },
+        { ...member, employeeId: null, isOwner: true },
+        act({ ...member, employeeId: null, isOwner: true }),
         'leave',
         { decision: 'APPROVE' },
       ),
@@ -538,9 +563,14 @@ describe('leave balances and decisions', () => {
     const db = database();
     db.leaveRequest.findUnique.mockResolvedValue(leave);
     await expect(
-      new LeaveService(db).decide({ ...member, roles: ['HR'] }, 'leave', {
-        decision: 'APPROVE',
-      }),
+      new LeaveService(db).decide(
+        { ...member, isOwner: true },
+        act({ ...member, isOwner: true }),
+        'leave',
+        {
+          decision: 'APPROVE',
+        },
+      ),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
   it('blocks a request against future monthly entitlement even with an old full-year accrual', async () => {
@@ -567,7 +597,7 @@ describe('leave balances and decisions', () => {
       db.leavePolicy.findMany.mockResolvedValue([policy]);
       db.leaveRequest.groupBy.mockResolvedValue([]);
       const service = new LeaveService(db);
-      const overview = await service.overview(member, {
+      const overview = await service.overview(member, act(member), {
         page: 1,
         pageSize: 10,
         year: 2026,
@@ -643,7 +673,8 @@ describe('leave balances and decisions', () => {
     ]);
     db.leaveRequest.update.mockResolvedValue({ ...leave, status: 'APPROVED' });
     await new LeaveService(db).decide(
-      { ...member, userId: 'hr', employeeId: null, roles: ['HR'] },
+      { ...member, userId: 'hr', employeeId: null, isOwner: true },
+      act({ ...member, userId: 'hr', employeeId: null, isOwner: true }),
       'leave',
       { decision: 'APPROVE' },
     );
@@ -661,7 +692,7 @@ describe('leave balances and decisions', () => {
   });
   it('requires a rejection comment', async () => {
     await expect(
-      new LeaveService(database()).decide(member, 'leave', {
+      new LeaveService(database()).decide(member, act(member), 'leave', {
         decision: 'REJECT',
       }),
     ).rejects.toMatchObject({ response: { code: 'COMMENT_REQUIRED' } });
@@ -674,7 +705,8 @@ describe('leave balances and decisions', () => {
     });
     await expect(
       new LeaveService(db).decide(
-        { ...member, employeeId: null, roles: ['HR'] },
+        { ...member, employeeId: null, isOwner: true },
+        act({ ...member, employeeId: null, isOwner: true }),
         'leave',
         { decision: 'APPROVE' },
       ),
@@ -686,7 +718,7 @@ describe('leave balances and decisions', () => {
       ...leave,
       status: 'APPROVED',
     });
-    await new LeaveService(db).cancel(member, 'leave');
+    await new LeaveService(db).cancel(member, act(member), 'leave');
     expect(db.leaveLedger.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         idempotencyKey: 'reverse:leave',
@@ -706,30 +738,62 @@ describe('claim workflow', () => {
     paymentMethod: 'BANK_TRANSFER',
     date: new Date('2026-01-01'),
   };
-  it('allows only the assigned manager or owner at the manager step', async () => {
+  const claims = (db: any) => new ClaimsService(db, new AccessService(db));
+  const actor = (employeeId: string | null, isOwner = false) => ({
+    membershipId: 'membership',
+    companyId: 'company',
+    userId: 'user',
+    employeeId,
+    isOwner,
+    grants: isOwner
+      ? []
+      : [
+          {
+            permission: 'claim.approve' as const,
+            scope: 'DIRECT_REPORTS' as const,
+            locationIds: [],
+            departmentIds: [],
+          },
+        ],
+  });
+  it('hides the claim from an approver whose scope does not reach the employee', async () => {
     const db = database();
     db.claim.findUnique.mockResolvedValue(row);
+    db.employee.count.mockResolvedValue(0);
     await expect(
-      new ClaimsService(db).decide(
-        { ...member, employeeId: 'someone', roles: ['FINANCE'] },
+      claims(db).decide(
+        { ...member, employeeId: 'someone' },
+        actor('someone'),
         'claim',
         { decision: 'APPROVE' },
       ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(db.claim.update).not.toHaveBeenCalled();
   });
-  it('moves manager approval to finance', async () => {
+  it('refuses approving your own claim', async () => {
     const db = database();
     db.claim.findUnique.mockResolvedValue(row);
-    await new ClaimsService(db).decide(
+    await expect(
+      claims(db).decide(member, actor('employee', true), 'claim', {
+        decision: 'APPROVE',
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+  it('approves in a single step when the approver reaches the employee', async () => {
+    const db = database();
+    db.claim.findUnique.mockResolvedValue(row);
+    db.employee.count.mockResolvedValue(1);
+    await claims(db).decide(
       { ...member, employeeId: 'manager' },
+      actor('manager'),
       'claim',
       { decision: 'APPROVE' },
     );
     expect(db.claim.update).toHaveBeenCalledWith({
       where: { companyId_id: { companyId: 'company', id: 'claim' } },
       data: expect.objectContaining({
-        status: 'PENDING',
-        approvalStage: 'FINANCE',
+        status: 'APPROVED',
+        approvalStage: null,
       }),
     });
   });
@@ -741,7 +805,7 @@ describe('claim workflow', () => {
       paymentMethod: 'PAYROLL',
     });
     await expect(
-      new ClaimsService(db).pay(member, 'claim', {
+      claims(db).pay(member, actor(null, true), 'claim', {
         paymentDate: '2026-02-01',
         paymentReference: 'bank',
       }),
@@ -751,7 +815,7 @@ describe('claim workflow', () => {
     const db = database();
     db.claim.findUnique.mockResolvedValue({ ...row, status: 'PAID' });
     await expect(
-      new ClaimsService(db).pay(member, 'claim', {
+      claims(db).pay(member, actor(null, true), 'claim', {
         paymentDate: '2026-02-01',
         paymentReference: 'bank',
       }),

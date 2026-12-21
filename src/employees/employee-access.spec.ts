@@ -1,24 +1,61 @@
 import { Test } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
-import { Reflector } from '@nestjs/core';
+import { JwtService } from '@nestjs/jwt';
 import request = require('supertest');
 import { Database, DatabaseModule } from '../database.module';
-import { AuthGuard } from '../auth/auth.guard';
+import { AccessModule } from '../auth/access.service';
+import { STARTER_ROLES } from '../auth/default-roles';
 import { EmployeesModule } from './employees.module';
+
+/** The access row for a member holding the starter role with this key. */
+const starterAccess = (key: string) => {
+  const role = STARTER_ROLES.find((r) => r.key === key)!;
+  return {
+    isOwner: false,
+    roleAssignments: [
+      {
+        id: 'assignment',
+        role: {
+          id: key,
+          key,
+          name: role.name,
+          active: true,
+          permissions: role.permissions,
+        },
+        locations: [],
+        departments: [],
+      },
+    ],
+    extraPermissions: [],
+  };
+};
 
 describe('employee HTTP access', () => {
   let app: INestApplication;
-  let roles: string[];
+  let roleKey: string;
   const db = {
-    membership: { findFirst: jest.fn() },
-    employee: { findFirst: jest.fn() },
+    membership: { findFirst: jest.fn(), findUniqueOrThrow: jest.fn() },
+    employee: { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn() },
+    department: { findMany: jest.fn() },
+    $transaction: jest.fn((operations: Promise<unknown>[]) =>
+      Promise.all(operations),
+    ),
   };
   beforeAll(async () => {
     const module = await Test.createTestingModule({
-      imports: [DatabaseModule, EmployeesModule],
+      imports: [DatabaseModule, AccessModule, EmployeesModule],
     })
       .overrideProvider(Database)
       .useValue(db)
+      .overrideProvider(JwtService)
+      .useValue({
+        verifyAsync: async () => ({
+          sub: 'user',
+          companyId: 'company',
+          membershipId: 'membership',
+          version: 0,
+        }),
+      })
       .compile();
     app = module.createNestApplication();
     app.setGlobalPrefix('api/v1');
@@ -29,30 +66,18 @@ describe('employee HTTP access', () => {
         forbidNonWhitelisted: true,
       }),
     );
-    app.useGlobalGuards(
-      new AuthGuard(
-        db as never,
-        {
-          verifyAsync: async () => ({
-            sub: 'user',
-            companyId: 'company',
-            membershipId: 'membership',
-            version: 0,
-          }),
-        } as never,
-        module.get(Reflector),
-      ),
-    );
     await app.init();
   });
   beforeEach(() => {
-    roles = ['EMPLOYEE'];
+    roleKey = 'employee';
+    db.membership.findUniqueOrThrow.mockImplementation(async () =>
+      starterAccess(roleKey),
+    );
     db.membership.findFirst.mockImplementation(async () => ({
       id: 'membership',
       companyId: 'company',
       userId: 'user',
       employeeId: 'employee',
-      roles,
     }));
     db.employee.findFirst.mockResolvedValue({
       id: 'employee',
@@ -72,17 +97,30 @@ describe('employee HTTP access', () => {
       .expect(200);
     expect(result.body.data.id).toBe('employee');
   });
-  it('prevents employees from listing staff', async () => {
+  it('limits the employee list to what employee.view reaches (own record)', async () => {
+    db.employee.findMany.mockResolvedValue([]);
+    db.employee.count.mockResolvedValue(0);
     await request(app.getHttpServer())
       .get('/api/v1/employees')
       .set('Authorization', 'Bearer test')
-      .expect(403);
+      .expect(200);
+    expect(db.employee.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          AND: [
+            expect.objectContaining({ companyId: 'company' }),
+            { companyId: 'company', OR: [{ id: 'employee' }] },
+          ],
+        },
+      }),
+    );
   });
-  it('prevents employees from reading another profile', async () => {
+  it('hides another employee profile', async () => {
+    db.employee.count.mockResolvedValue(0);
     await request(app.getHttpServer())
       .get('/api/v1/employees/00000000-0000-4000-8000-000000000001')
       .set('Authorization', 'Bearer test')
-      .expect(403);
+      .expect(404);
   });
   it('prevents employees from creating accounts', async () => {
     await request(app.getHttpServer())
@@ -92,7 +130,7 @@ describe('employee HTTP access', () => {
       .expect(403);
   });
   it('rejects role injection in an HR request', async () => {
-    roles = ['HR'];
+    roleKey = 'hr';
     await request(app.getHttpServer())
       .post('/api/v1/employees/00000000-0000-4000-8000-000000000001/account')
       .set('Authorization', 'Bearer test')

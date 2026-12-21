@@ -15,7 +15,7 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
-import { Roles, TenantRequest } from '../auth/auth.decorators';
+import { Permission, TenantRequest } from '../auth/auth.decorators';
 import { PageDto } from '../common/page.dto';
 import {
   PayrollInputDto,
@@ -27,7 +27,7 @@ import { PayrollInputsService } from './payroll-inputs.service';
 
 @ApiBearerAuth()
 @ApiTags('payroll-inputs')
-@Roles('OWNER', 'HR', 'FINANCE')
+@Permission('payroll.run.prepare')
 @Controller('payroll/runs/:runId/inputs')
 export class PayrollInputsController {
   constructor(private service: PayrollInputsService) {}
@@ -42,8 +42,9 @@ export class PayrollInputsController {
     @Param('runId', ParseUUIDPipe) runId: string,
     @Body() d: PayrollInputDto,
   ) {
-    return this.service.create(r.membership, runId, d);
+    return this.service.create(r.membership, runId, d, r.actor);
   }
+  @Permission('payroll.view')
   @Get()
   @ApiOkResponse({ type: PayrollInputsResponse })
   @ApiOperation({ summary: 'List manual inputs including voided history' })
@@ -62,6 +63,6 @@ export class PayrollInputsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: VoidPayrollInputDto,
   ) {
-    return this.service.void(r.membership, runId, id, d);
+    return this.service.void(r.membership, runId, id, d, r.actor);
   }
 }
