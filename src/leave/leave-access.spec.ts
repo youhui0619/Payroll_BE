@@ -243,6 +243,48 @@ describe('leave by permission', () => {
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 
+  it('filters your own applications by status but counts every status', async () => {
+    const db = database();
+    db.employee.findFirst.mockResolvedValue({ id: 'emp' });
+    // The total (status in [PENDING]) and the PENDING count are 2; others 1.
+    db.leaveRequest.count.mockImplementation(async ({ where }: any) =>
+      where.status?.in || where.status === 'PENDING' ? 2 : 1,
+    );
+    const self = actor('emp', [grant('leave.view', 'OWN')]);
+    const result = await service(db).list(member('emp'), self, {
+      page: 1,
+      pageSize: 20,
+      statuses: ['PENDING'],
+    } as never);
+    expect(db.leaveRequest.findMany.mock.calls[0][0].where).toMatchObject({
+      employeeId: 'emp',
+      status: { in: ['PENDING'] },
+    });
+    expect(result.meta.total).toBe(2);
+    // Counts ignore the statuses filter: one call per status, plain status.
+    expect(result.meta.summary?.statusCounts).toEqual({
+      PENDING: 2,
+      APPROVED: 1,
+      REJECTED: 1,
+      CANCELLED: 1,
+      PAID: 1,
+      ALL: 6,
+    });
+  });
+
+  it('lists every status when no statuses filter is given', async () => {
+    const db = database();
+    db.employee.findFirst.mockResolvedValue({ id: 'emp' });
+    const self = actor('emp', [grant('leave.view', 'OWN')]);
+    await service(db).list(member('emp'), self, {
+      page: 1,
+      pageSize: 20,
+    } as never);
+    expect(db.leaveRequest.findMany.mock.calls[0][0].where.status).toBe(
+      undefined,
+    );
+  });
+
   it('queues only pending leave the approver reaches, never their own', async () => {
     const db = database();
     const approver = actor('hr', [

@@ -1410,9 +1410,15 @@ export class LeaveService {
       ...(q.startDate ? { startDate: { gte: dateOnly(q.startDate) } } : {}),
       ...(q.endDate ? { endDate: { lte: dateOnly(q.endDate) } } : {}),
     };
+    // Rows and total follow the statuses filter; the status counts below use
+    // every other filter but not this one, so ALL and the tab badges stay put.
+    const listed: Prisma.LeaveRequestWhereInput = {
+      ...where,
+      ...(q.statuses?.length ? { status: { in: q.statuses } } : {}),
+    };
     const [data, total] = await this.db.$transaction([
       this.db.leaveRequest.findMany({
-        where,
+        where: listed,
         orderBy: { createdAt: 'desc' },
         skip: (q.page - 1) * q.pageSize,
         take: q.pageSize,
@@ -1432,7 +1438,7 @@ export class LeaveService {
           },
         },
       }),
-      this.db.leaveRequest.count({ where }),
+      this.db.leaveRequest.count({ where: listed }),
     ]);
     const statusCountValues = await Promise.all(
       LEAVE_STATUS_VALUES.map((status) =>
