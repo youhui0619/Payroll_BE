@@ -14,7 +14,7 @@ import {
   ApiOkResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { Permission, TenantRequest } from '../auth/auth.decorators';
+import { EmployeePermission, TenantRequest } from '../auth/auth.decorators';
 import {
   TaxFamilyDto,
   TaxFamilyResponseDto,
@@ -25,12 +25,12 @@ import { TaxOpeningQueryDto } from './tax-openings.dto';
 
 @ApiBearerAuth()
 @ApiTags('employee-tax-inputs')
-@Permission('payroll.profile.view')
+@EmployeePermission('employeeId', 'payroll.profile.view')
 @Controller('employees/:employeeId/tax-family')
 export class TaxFamilyController {
   constructor(private service: TaxFamilyService) {}
   @Post()
-  @Permission('payroll.profile.manage')
+  @EmployeePermission('employeeId', 'payroll.profile.manage')
   @ApiCreatedResponse({ type: TaxFamilyResponseDto })
   save(
     @Req() r: TenantRequest,

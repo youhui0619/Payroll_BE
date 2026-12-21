@@ -605,6 +605,7 @@ export async function verifyPayrollCalculation(
   assert.equal(registerExport.content.includes('LINDUNG 24 Jam'), true);
   const payslipHistory = await new ReportsService(database).payslipHistory(
     actor,
+    ownerAccess,
     { year: 2026, month: 1 },
   );
   assert.equal(payslipHistory.includes('CALCULATION'), true);
@@ -688,9 +689,13 @@ export async function verifyPayrollCalculation(
   console.log(
     'PASS finalized payroll corrections, later-period trace, idempotency and draft-only voiding',
   );
-  const dashboard = await new ReportsService(database).dashboard(actor, {
-    year: 2026,
-  });
+  const dashboard = await new ReportsService(database).dashboard(
+    actor,
+    ownerAccess,
+    {
+      year: 2026,
+    },
+  );
   assert.ok(dashboard.data.activeEmployees >= 1);
   assert.equal(dashboard.data.latestPayroll?.runId, run.id);
   assert.equal(dashboard.data.latestPayroll?.status, 'PAID');

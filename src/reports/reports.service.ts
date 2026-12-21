@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { Membership, Prisma } from '@prisma/client';
 import { Database } from '../database.module';
+import { Actor } from '../auth/access';
+import { AccessService } from '../auth/access.service';
 import { audit, dateOnly, fail, localDate } from '../common/domain';
 import { DateRangeDto } from '../workforce/workforce.dto';
 import {
@@ -15,8 +17,24 @@ const decimalNumber = (value: Prisma.Decimal | null | undefined) =>
 
 @Injectable()
 export class ReportsService {
-  constructor(private db: Database) {}
-  async dashboard(m: Membership, q: DashboardQueryDto = {}) {
+  constructor(
+    private db: Database,
+    private access: AccessService = new AccessService(db),
+  ) {}
+
+  /** Employees the caller's report.view reaches, as a relation filter. */
+  private async reach(actor: Actor) {
+    const scope = await this.access.employeeWhere(actor, 'report.view');
+    return { scope, employee: { is: scope } };
+  }
+
+  /**
+   * Company-wide figures (payroll run statuses, holidays) are shown as they
+   * are; headcount, attendance, pending requests, leave and payroll totals
+   * count only employees report.view reaches.
+   */
+  async dashboard(m: Membership, actor: Actor, q: DashboardQueryDto = {}) {
+    const { scope, employee } = await this.reach(actor);
     const company = await this.db.company.findUniqueOrThrow({
       where: { id: m.companyId },
     });
@@ -43,7 +61,7 @@ export class ReportsService {
       finalizedRuns,
     ] = await this.db.$transaction([
       this.db.employee.findMany({
-        where: { companyId: m.companyId, active: true },
+        where: { AND: [scope], companyId: m.companyId, active: true },
         select: {
           id: true,
           department: { select: { id: true, code: true, name: true } },
@@ -54,34 +72,38 @@ export class ReportsService {
         where: {
           companyId: m.companyId,
           status: 'PENDING',
+          employee,
         },
       }),
       this.db.claim.count({
         where: {
           companyId: m.companyId,
           status: 'PENDING',
+          employee,
         },
       }),
       this.db.overtimeRequest.count({
         where: {
           companyId: m.companyId,
           status: 'PENDING',
+          employee,
         },
       }),
       this.db.attendanceAdjustment.count({
         where: {
           companyId: m.companyId,
           status: 'PENDING',
+          employee,
         },
       }),
       this.db.attendanceSession.count({
-        where: { companyId: m.companyId, clockOut: null },
+        where: { companyId: m.companyId, clockOut: null, employee },
       }),
       this.db.attendanceSession.findMany({
         where: {
           companyId: m.companyId,
           date: today,
-          employee: { active: true },
+          employee: { is: { AND: [scope], active: true } },
         },
         select: { employeeId: true },
         distinct: ['employeeId'],
@@ -101,6 +123,7 @@ export class ReportsService {
           status: 'APPROVED',
           startDate: { lte: futureEnd },
           endDate: { gte: today },
+          employee,
         },
         include: {
           employee: { select: { employeeNo: true, name: true } },
@@ -143,7 +166,7 @@ export class ReportsService {
     }
     const payrollTotals = async (run: (typeof finalizedRuns)[number]) => {
       const totals = await this.db.payrollEmployee.aggregate({
-        where: { companyId: m.companyId, runId: run.id },
+        where: { companyId: m.companyId, runId: run.id, employee },
         _sum: {
           gross: true,
           deductions: true,
@@ -165,7 +188,7 @@ export class ReportsService {
     const trend = await Promise.all(
       runs.map(async (run) => {
         const totals = await this.db.payrollEmployee.aggregate({
-          where: { companyId: m.companyId, runId: run.id },
+          where: { companyId: m.companyId, runId: run.id, employee },
           _sum: { gross: true, net: true, employerContributions: true },
         });
         return {
@@ -227,7 +250,8 @@ export class ReportsService {
       },
     };
   }
-  async attendance(m: Membership, q: DateRangeDto) {
+  async attendance(m: Membership, actor: Actor, q: DateRangeDto) {
+    const { employee } = await this.reach(actor);
     const start = dateOnly(q.from),
       end = dateOnly(q.to);
     if (end < start || end.getTime() - start.getTime() > 31 * 86400000)
@@ -236,6 +260,7 @@ export class ReportsService {
       where: {
         companyId: m.companyId,
         date: { gte: start, lte: end },
+        employee,
       },
       include: { employee: { select: { employeeNo: true, name: true } } },
       orderBy: { clockIn: 'asc' },
@@ -269,13 +294,18 @@ export class ReportsService {
       ]),
     );
   }
-  async claims(m: Membership, q: DateRangeDto) {
+  async claims(m: Membership, actor: Actor, q: DateRangeDto) {
+    const { employee } = await this.reach(actor);
     const start = dateOnly(q.from),
       end = dateOnly(q.to);
     if (end < start || end.getTime() - start.getTime() > 366 * 86400000)
       fail('INVALID_RANGE', 'Use at most one year.', 400);
     const rows = await this.db.claim.findMany({
-      where: { companyId: m.companyId, date: { gte: start, lte: end } },
+      where: {
+        companyId: m.companyId,
+        date: { gte: start, lte: end },
+        employee,
+      },
       include: {
         employee: { select: { employeeNo: true, name: true } },
         type: { select: { code: true } },
@@ -308,11 +338,12 @@ export class ReportsService {
     );
   }
 
-  async leaveBalances(m: Membership, q: ReportYearQueryDto) {
+  async leaveBalances(m: Membership, actor: Actor, q: ReportYearQueryDto) {
+    const { scope } = await this.reach(actor);
     const year = q.year ?? new Date().getUTCFullYear();
     const [employees, policies, ledger, pending] = await this.db.$transaction([
       this.db.employee.findMany({
-        where: { companyId: m.companyId, active: true },
+        where: { AND: [scope], companyId: m.companyId, active: true },
         select: { id: true, employeeNo: true, name: true },
         orderBy: [{ employeeNo: 'asc' }, { id: 'asc' }],
       }),
@@ -394,7 +425,8 @@ export class ReportsService {
     );
   }
 
-  async leaveApplications(m: Membership, q: DateRangeDto) {
+  async leaveApplications(m: Membership, actor: Actor, q: DateRangeDto) {
+    const { employee } = await this.reach(actor);
     const start = dateOnly(q.from);
     const end = dateOnly(q.to);
     if (end < start || end.getTime() - start.getTime() > 366 * 86400000)
@@ -404,6 +436,7 @@ export class ReportsService {
         companyId: m.companyId,
         startDate: { lte: end },
         endDate: { gte: start },
+        employee,
       },
       include: {
         employee: { select: { employeeNo: true, name: true } },
@@ -448,10 +481,12 @@ export class ReportsService {
     );
   }
 
-  async payslipHistory(m: Membership, q: PayslipHistoryQueryDto) {
+  async payslipHistory(m: Membership, actor: Actor, q: PayslipHistoryQueryDto) {
+    const { employee } = await this.reach(actor);
     const rows = await this.db.payrollEmployee.findMany({
       where: {
         companyId: m.companyId,
+        employee,
         run: {
           ...(q.year !== undefined ? { year: q.year } : {}),
           ...(q.month !== undefined ? { month: q.month } : {}),

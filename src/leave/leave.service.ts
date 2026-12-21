@@ -584,12 +584,22 @@ export class LeaveService {
       approvalOverflow: data.approval,
     };
   }
-  async grant(m: Membership, d: GrantDto) {
+  /** Adjusts a balance; leave.entitlement.manage must reach the employee. */
+  async grant(m: Membership, actor: Actor, d: GrantDto) {
     return this.db.$transaction(
       async (tx) => {
-        const employee = await tx.employee.findUnique({
-          where: { companyId_id: { companyId: m.companyId, id: d.employeeId } },
-        });
+        const employee = (await this.access.canFor(
+          actor,
+          'leave.entitlement.manage',
+          d.employeeId,
+          tx,
+        ))
+          ? await tx.employee.findUnique({
+              where: {
+                companyId_id: { companyId: m.companyId, id: d.employeeId },
+              },
+            })
+          : null;
         const policy = await tx.leavePolicy.findUnique({
           where: { companyId_id: { companyId: m.companyId, id: d.policyId } },
         });
@@ -651,11 +661,21 @@ export class LeaveService {
     );
   }
 
-  async accrue(m: Membership, d: LeaveAccrualDto) {
+  /**
+   * Posts earned entitlement and carry-forward for the employees the caller's
+   * leave.entitlement.manage reaches. Postings are idempotent, so runs by
+   * people with different scopes never double-count.
+   */
+  async accrue(m: Membership, actor: Actor, d: LeaveAccrualDto) {
     const start = new Date(Date.UTC(d.year, 0, 1));
     const end = new Date(Date.UTC(d.year + 1, 11, 31));
     return this.db.$transaction(
       async (tx) => {
+        const reach = await this.access.employeeWhere(
+          actor,
+          'leave.entitlement.manage',
+          tx,
+        );
         const [policies, employees] = await Promise.all([
           tx.leavePolicy.findMany({
             where: {
@@ -669,6 +689,7 @@ export class LeaveService {
           tx.employee.findMany({
             where: {
               companyId: m.companyId,
+              AND: [reach],
               joinedDate: { lte: end },
               OR: [
                 { resignationDate: null },

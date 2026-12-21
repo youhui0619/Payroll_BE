@@ -10,7 +10,11 @@ import {
   Req,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiTags } from '@nestjs/swagger';
-import { Permission, TenantRequest } from '../auth/auth.decorators';
+import {
+  EmployeePermission,
+  Permission,
+  TenantRequest,
+} from '../auth/auth.decorators';
 import {
   HolidayQueryDto,
   LocationDto,
@@ -148,13 +152,13 @@ export class WorkforceController {
   ) {
     return this.service.deactivateHoliday(r.membership, id);
   }
-  @Permission('employee.manage')
+  @EmployeePermission('id', 'employee.manage')
   @Patch('employees/:id/assignment')
   assign(
     @Req() r: TenantRequest,
     @Param('id', ParseUUIDPipe) id: string,
     @Body() d: AssignmentDto,
   ) {
-    return this.service.assign(r.membership, id, d);
+    return this.service.assign(r.membership, r.actor, id, d);
   }
 }

@@ -434,12 +434,18 @@ async function main() {
       'PASS attendance adjustment manager/HR workflow, idempotency and direct correction',
     );
     const reports = new ReportsService(db as Database);
-    const balanceExport = await reports.leaveBalances(owner, { year: 2026 });
-    assert.equal(balanceExport.includes('Employee number'), true);
-    const leaveApplicationExport = await reports.leaveApplications(owner, {
-      from: '2026-01-01',
-      to: '2026-12-31',
+    const balanceExport = await reports.leaveBalances(owner, ownerActor, {
+      year: 2026,
     });
+    assert.equal(balanceExport.includes('Employee number'), true);
+    const leaveApplicationExport = await reports.leaveApplications(
+      owner,
+      ownerActor,
+      {
+        from: '2026-01-01',
+        to: '2026-12-31',
+      },
+    );
     assert.equal(leaveApplicationExport.includes('Status'), true);
     const rules = new RulesService(db as Database);
     const imported = await rules.importCatalog(owner, 'EIS_2024_10');
@@ -597,8 +603,8 @@ async function main() {
       reason: 'Test',
       idempotencyKey: randomUUID(),
     };
-    await leave.grant(owner, grant);
-    await leave.grant(owner, grant);
+    await leave.grant(owner, ownerActor, grant);
+    await leave.grant(owner, ownerActor, grant);
     await db.employee.update({
       where: { id: employee.id },
       data: { employmentType: 'PERMANENT' },
@@ -621,7 +627,7 @@ async function main() {
     ).data;
     assert.equal(accrualPolicy.defaultEntitlement, 12);
     assert.equal(accrualPolicy.maximumCarryForward, 5);
-    await leave.grant(owner, {
+    await leave.grant(owner, ownerActor, {
       employeeId: employee.id,
       policyId: accrualPolicy.id,
       year: 2022,
@@ -629,7 +635,7 @@ async function main() {
       reason: 'Previous-year balance',
       idempotencyKey: randomUUID(),
     });
-    const accrualRun = await leave.accrue(owner, { year: 2023 });
+    const accrualRun = await leave.accrue(owner, ownerActor, { year: 2023 });
     assert.equal(accrualRun.data.createdCount, 2);
     assert.equal(
       await db.leaveLedger.count({
@@ -641,7 +647,7 @@ async function main() {
       }),
       2,
     );
-    const accrualRetry = await leave.accrue(owner, { year: 2023 });
+    const accrualRetry = await leave.accrue(owner, ownerActor, { year: 2023 });
     assert.equal(accrualRetry.data.createdCount, 0);
     assert.equal(accrualRetry.data.skippedCount, 2);
     console.log(
@@ -1586,7 +1592,7 @@ async function main() {
       'PENDING',
     );
     await assert.rejects(() =>
-      leave.grant(owner, {
+      leave.grant(owner, ownerActor, {
         ...grant,
         days: '-15',
         idempotencyKey: randomUUID(),

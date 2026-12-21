@@ -87,14 +87,14 @@ export class LeaveController {
     return this.service.deactivatePolicy(r.membership, id);
   }
   @Post('grants')
-  @Permission('leave.entitlement.manage')
+  @ScopedPermission('leave.entitlement.manage')
   grant(@Req() r: TenantRequest, @Body() d: GrantDto) {
-    return this.service.grant(r.membership, d);
+    return this.service.grant(r.membership, r.actor, d);
   }
   @Post('accruals/run')
-  @Permission('leave.entitlement.manage')
+  @ScopedPermission('leave.entitlement.manage')
   accrue(@Req() r: TenantRequest, @Body() d: LeaveAccrualDto) {
-    return this.service.accrue(r.membership, d);
+    return this.service.accrue(r.membership, r.actor, d);
   }
   @OwnPermission('leave.view')
   @Get('me/balances')

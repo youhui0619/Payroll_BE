@@ -1,5 +1,9 @@
 import { AuthGuard } from './auth.guard';
-import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { PermissionScope } from '@prisma/client';
 import { AccessService } from './access.service';
 import { PermissionRequirement } from './auth.decorators';
@@ -140,6 +144,45 @@ describe('tenant authentication guard', () => {
     await expect(guard.canActivate(ctx as never)).rejects.toBeInstanceOf(
       ForbiddenException,
     );
+  });
+
+  it('employee reach needs the permission to cover the employee in the route', async () => {
+    const employeeId = '11111111-1111-4111-8111-111111111111';
+    required = {
+      any: ['payroll.profile.view'],
+      reach: 'employee',
+      param: 'employeeId',
+    };
+    request.params = { employeeId };
+    holds([{ permission: 'payroll.profile.view', scope: 'DIRECT_REPORTS' }]);
+    db.employee.count.mockResolvedValue(1);
+    expect(await guard.canActivate(ctx as never)).toBe(true);
+    expect(db.employee.count.mock.calls[0][0].where.AND[0]).toEqual({
+      companyId: 'company',
+      id: employeeId,
+    });
+    db.employee.count.mockResolvedValue(0);
+    await expect(guard.canActivate(ctx as never)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    holds([]);
+    await expect(guard.canActivate(ctx as never)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    delete request.params;
+  });
+
+  it('employee reach leaves a malformed ID to the route pipe', async () => {
+    required = {
+      any: ['payroll.profile.view'],
+      reach: 'employee',
+      param: 'id',
+    };
+    request.params = { id: 'not-a-uuid' };
+    holds([{ permission: 'payroll.profile.view', scope: 'DIRECT_REPORTS' }]);
+    expect(await guard.canActivate(ctx as never)).toBe(true);
+    expect(db.employee.count).not.toHaveBeenCalled();
+    delete request.params;
   });
 
   it('own reach is refused when no employee is linked', async () => {

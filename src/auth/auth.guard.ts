@@ -4,7 +4,9 @@ import {
   Injectable,
   UnauthorizedException,
   ForbiddenException,
+  NotFoundException,
 } from '@nestjs/common';
+import { isUUID } from 'class-validator';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { Database } from '../database.module';
@@ -92,6 +94,15 @@ export class AuthGuard implements CanActivate {
       this.access.can(req.actor, permission),
     );
     if (!held.length) throw new ForbiddenException();
+    if (required.reach === 'employee') {
+      const employeeId = req.params?.[required.param ?? 'id'];
+      // A malformed ID is left to the route's ParseUUIDPipe (400).
+      if (!isUUID(employeeId ?? '')) return true;
+      for (const permission of held)
+        if (await this.access.canFor(req.actor, permission, employeeId))
+          return true;
+      throw new NotFoundException();
+    }
     if (required.reach === 'own') {
       const employeeId = req.actor.employeeId;
       if (!employeeId) throw new ForbiddenException();

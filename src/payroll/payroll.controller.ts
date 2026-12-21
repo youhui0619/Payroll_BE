@@ -15,7 +15,11 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
-import { Permission, TenantRequest } from '../auth/auth.decorators';
+import {
+  EmployeePermission,
+  Permission,
+  TenantRequest,
+} from '../auth/auth.decorators';
 import { PageDto } from '../common/page.dto';
 import {
   CreatePayrollDto,
@@ -75,7 +79,7 @@ export class PayrollController {
     return this.service.saveSettings(r.membership, d);
   }
   @Get('employees/:id/payroll-profile')
-  @Permission('payroll.profile.view')
+  @EmployeePermission('id', 'payroll.profile.view')
   @ApiOperation({
     summary:
       'Read the latest recorded profile revision, including future scheduled changes',
@@ -85,7 +89,7 @@ export class PayrollController {
     return this.service.profile(r.membership, id);
   }
   @Patch('employees/:id/payroll-profile')
-  @Permission('payroll.profile.manage')
+  @EmployeePermission('id', 'payroll.profile.manage')
   @ApiOkResponse({ type: PayrollProfileResponseDto })
   @ApiOperation({
     summary: 'Append an effective-month category and participation revision',
@@ -98,7 +102,7 @@ export class PayrollController {
     return this.service.saveProfile(r.membership, id, d);
   }
   @Get('employees/:id/payroll-profile/history')
-  @Permission('payroll.profile.view')
+  @EmployeePermission('id', 'payroll.profile.view')
   @ApiOperation({
     summary:
       'Read immutable category and participation revisions, newest first',

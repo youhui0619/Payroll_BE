@@ -14,8 +14,12 @@ export type PermissionRequirement = {
    * - `company`: held for every employee in the company.
    * - `scoped`: held at any scope; the service limits results to that scope.
    * - `own`: reaches the caller's own employee record (`me` endpoints).
+   * - `employee`: reaches the employee named by the route parameter `param`
+   *   (404 otherwise).
    */
-  reach: 'company' | 'scoped' | 'own';
+  reach: 'company' | 'scoped' | 'own' | 'employee';
+  /** Route parameter holding the employee ID, for `employee` reach. */
+  param?: string;
 };
 
 export const Public = () => SetMetadata(PUBLIC_KEY, true);
@@ -46,6 +50,21 @@ export const OwnPermission = (permission: PermissionKey) =>
   SetMetadata(PERMISSION_KEY, {
     any: [permission],
     reach: 'own',
+  } satisfies PermissionRequirement);
+
+/**
+ * Requires at least one of the permissions to reach the employee whose ID is
+ * in the route parameter `param`; answers 404 when none does, so the employee's
+ * existence is not revealed.
+ */
+export const EmployeePermission = (
+  param: string,
+  ...any: [PermissionKey, ...PermissionKey[]]
+) =>
+  SetMetadata(PERMISSION_KEY, {
+    any,
+    reach: 'employee',
+    param,
   } satisfies PermissionRequirement);
 
 export type TenantRequest = Request & { membership: Membership; actor: Actor };
