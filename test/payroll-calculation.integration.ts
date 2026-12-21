@@ -9,7 +9,6 @@ import { TaxFamilyService } from '../src/payroll/tax-family.service';
 import { TaxExpensesService } from '../src/payroll/tax-expenses.service';
 import { InputPreviewService } from '../src/payroll/input-preview.service';
 import { CalculationPreviewService } from '../src/payroll/calculation-preview.service';
-import { CommissionAllocationService } from '../src/payroll/commission-allocation.service';
 import { OvertimeAllocationService } from '../src/payroll/overtime-allocation.service';
 import { PayrollExecutionService } from '../src/payroll/payroll-execution.service';
 import { NotificationsService } from '../src/notifications/notifications.service';
@@ -230,9 +229,10 @@ export async function verifyPayrollCalculation(
       }),
     { status: 400 },
   );
-  const commissions = new CommissionAllocationService(database);
+  // Commissions join the run on their own: an approved commission whose dates
+  // cover the payroll month is included; a pending one is not.
   await new ComponentDefinitionsService(database).save(actor, {
-    code: 'COMM',
+    code: 'COMMISSION',
     name: 'Commission',
     kind: 'EARNING',
     active: true,
@@ -243,105 +243,38 @@ export async function verifyPayrollCalculation(
     pcbTreatment: 'ADDITIONAL',
     reason: 'Reviewed commission definition',
   });
-  const record = await db.commissionPayrollRecord.create({
+  const record = await db.employeeCommission.create({
     data: {
       companyId: company.id,
       employeeId: employee.id,
-      planCode: 'SALES',
-      planName: 'Saved sales plan',
-      payrollEarningCode: 'COMM',
+      code: 'COM-CALCULATION-0001',
+      paymentMode: 'ONE_TIME',
+      effectiveFrom: new Date('2026-01-01'),
       amount: '200',
-      status: 'READY_FOR_PAYROLL',
-      payoutTiming: 'CURRENT_PAYROLL',
-      createdDate: new Date('2026-01-01'),
+      description: 'Saved sales commission',
+      status: 'PENDING',
     },
   });
-  const reason = { reason: 'Reviewed payout' };
-  await commissions.change(actor, run.id, record.id, reason, true);
-  await commissions.change(actor, run.id, record.id, reason, true);
   assert.equal(
-    (await commissions.history(actor, record.id, { page: 1, pageSize: 20 }))
-      .meta.total,
-    1,
+    (await service.preview(actor, run.id, employee.id, review)).data.totals
+      .gross,
+    '5500.00',
   );
+  await db.employeeCommission.update({
+    where: { id: record.id },
+    data: {
+      status: 'APPROVED',
+      approvedBy: owner.userId,
+      approvedAt: new Date('2026-01-02'),
+    },
+  });
   const withCommission = (
     await service.preview(actor, run.id, employee.id, review)
   ).data;
   assert.equal(withCommission.totals.gross, '5700.00');
   assert.equal(withCommission.input.commissionSources[0].amount, '200.00');
   assert.equal(withCommission.taxPeriod.employeeEpf, '627.00');
-  assert.equal(
-    (
-      await db.commissionPayrollRecord.findUniqueOrThrow({
-        where: { id: record.id },
-      })
-    ).status,
-    'READY_FOR_PAYROLL',
-  );
-  await assert.rejects(
-    () => commissions.change(owner, run.id, record.id, reason, true),
-    { status: 404 },
-  );
-  await commissions.change(
-    actor,
-    run.id,
-    record.id,
-    { reason: 'Reassign' },
-    false,
-  );
-  await commissions.change(
-    actor,
-    run.id,
-    record.id,
-    { reason: 'Retry release' },
-    false,
-  );
-  assert.equal(
-    (await commissions.history(actor, record.id, { page: 1, pageSize: 20 }))
-      .meta.total,
-    2,
-  );
-  assert.equal(
-    (await service.preview(actor, run.id, employee.id, review)).data.totals
-      .gross,
-    '5500.00',
-  );
-  const nextRun = (await payroll.create(actor, { year: 2026, month: 2 })).data;
-  await db.commissionPayrollRecord.update({
-    where: { id: record.id },
-    data: { payoutTiming: 'NEXT_PAYROLL' },
-  });
-  await assert.rejects(() =>
-    commissions.change(actor, run.id, record.id, reason, true),
-  );
-  await commissions.change(actor, nextRun.id, record.id, reason, true);
-  await assert.rejects(
-    () => commissions.change(actor, run.id, record.id, reason, false),
-    { status: 409 },
-  );
-  await commissions.change(actor, nextRun.id, record.id, reason, false);
-  await db.commissionPayrollRecord.update({
-    where: { id: record.id },
-    data: { payoutTiming: 'SEPARATE_PAYOUT' },
-  });
-  await assert.rejects(() =>
-    commissions.change(actor, nextRun.id, record.id, reason, true),
-  );
-  await db.commissionPayrollRecord.update({
-    where: { id: record.id },
-    data: { payoutTiming: 'CURRENT_PAYROLL' },
-  });
-  const allocationRace = await Promise.allSettled([
-    commissions.change(actor, run.id, record.id, reason, true),
-    commissions.change(actor, nextRun.id, record.id, reason, true),
-  ]);
-  assert.equal(
-    allocationRace.filter((r) => r.status === 'fulfilled').length,
-    1,
-  );
-  const allocated = await db.commissionPayrollRecord.findUniqueOrThrow({
-    where: { id: record.id },
-  });
+  const reason = { reason: 'Reviewed payout' };
   await new ComponentDefinitionsService(database).save(actor, {
     code: 'OT',
     name: 'Overtime',
@@ -397,10 +330,7 @@ export async function verifyPayrollCalculation(
   const withOvertime = (
     await service.preview(actor, run.id, employee.id, review)
   ).data;
-  assert.equal(
-    withOvertime.totals.gross,
-    allocated.payrollRunId === run.id ? '5775.00' : '5575.00',
-  );
+  assert.equal(withOvertime.totals.gross, '5775.00');
   assert.equal(withOvertime.input.overtimeSources[0].amount, '75.00');
   await overtimeAllocation.change(
     actor,
@@ -412,28 +342,13 @@ export async function verifyPayrollCalculation(
   assert.equal(
     (await service.preview(actor, run.id, employee.id, review)).data.totals
       .gross,
-    allocated.payrollRunId === run.id ? '5700.00' : '5500.00',
+    '5700.00',
   );
   console.log(
     'PASS approved overtime allocation, idempotency, hourly calculation, source trace and release',
   );
-  await db.payrollRun.update({
-    where: { id: allocated.payrollRunId! },
-    data: { status: 'CALCULATED' },
-  });
-  await assert.rejects(
-    () =>
-      commissions.change(
-        actor,
-        allocated.payrollRunId!,
-        record.id,
-        reason,
-        false,
-      ),
-    { status: 409 },
-  );
   console.log(
-    'PASS commission payroll allocation, history/idempotency, payout timing, source amounts, concurrency and period locks',
+    'PASS approved commissions join the payroll month automatically; pending ones do not',
   );
   await db.payrollRun.update({
     where: { id: run.id },
