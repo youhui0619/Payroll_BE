@@ -257,7 +257,7 @@ export class CommissionService {
   }
 
   /**
-   * Approved at once when the creator may approve commissions for this
+   * Approved at once when the creator holds commission.skip_approval for this
    * employee (and it is not their own); otherwise everyone whose
    * commission.approve reaches the employee is notified.
    */
@@ -270,7 +270,7 @@ export class CommissionService {
           employee.id !== actor.employeeId &&
           (await this.access.canFor(
             actor,
-            'commission.approve',
+            'commission.skip_approval',
             employee.id,
             tx,
           ));
@@ -294,7 +294,7 @@ export class CommissionService {
                   approvedBy: m.userId,
                   approvedAt: new Date(),
                   approvalComment:
-                    'Auto-approved: created by someone who may approve commissions for this employee.',
+                    'Auto-approved: created by someone who may skip commission approval for this employee.',
                 }
               : {}),
           },

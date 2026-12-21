@@ -98,11 +98,11 @@ const input = {
 } as never;
 
 describe('commission by permission', () => {
-  it('auto-approves a record created by someone who may approve it', async () => {
+  it('auto-approves a record created by a holder of commission.skip_approval', async () => {
     const db = database();
     const hr = actor('hr', [
       grant('commission.manage', 'COMPANY'),
-      grant('commission.approve', 'COMPANY'),
+      grant('commission.skip_approval', 'COMPANY'),
     ]);
     const result = await service(db).createRecord(member('hr'), hr, input);
     expect(result.data).toMatchObject({

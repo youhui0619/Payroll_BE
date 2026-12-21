@@ -112,7 +112,7 @@ export class OvertimeService {
   }
 
   /**
-   * Approved at once when the submitter may approve overtime for this
+   * Approved at once when the submitter holds overtime.skip_approval for this
    * employee (and it is not their own); otherwise pending for anyone whose
    * overtime.approve reaches the employee.
    */
@@ -125,14 +125,19 @@ export class OvertimeService {
     const submittedAt = new Date();
     const autoApprove =
       employee.id !== actor.employeeId &&
-      (await this.access.canFor(actor, 'overtime.approve', employee.id, tx));
+      (await this.access.canFor(
+        actor,
+        'overtime.skip_approval',
+        employee.id,
+        tx,
+      ));
     return {
       status: autoApprove ? RequestStatus.APPROVED : RequestStatus.PENDING,
       approvalStage: null,
       pendingApproverMembershipId: null,
       submittedAt,
       decisionComment: autoApprove
-        ? 'Auto-approved: submitted by someone who may approve overtime for this employee.'
+        ? 'Auto-approved: submitted by someone who may skip overtime approval for this employee.'
         : null,
       decidedBy: autoApprove ? m.userId : null,
       decidedAt: autoApprove ? submittedAt : null,

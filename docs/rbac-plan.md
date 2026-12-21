@@ -155,7 +155,7 @@ Modules: leave, claim, overtime, attendance adjustment, commission, payroll run.
 
 - **Who can approve**: anyone with `<module>.approve` whose scope covers the employee, plus owners. Payroll run approve, publish and pay are company-level.
 - **Never your own**: nobody approves a request about themselves, owner included.
-- **Auto-approve on behalf**: when the creator applies for someone else and holds `<module>.approve` covering that employee, the request is saved as `APPROVED` (`decidedBy` = creator, event `AUTO_APPROVED`). This replaces today's "no manager" condition.
+- **Auto-approve on behalf**: when the creator applies for someone else and holds `<module>.skip_approval` covering that employee (separate from `<module>.approve`, see the skip-approval note below), the request is saved as `APPROVED` (`decidedBy` = creator, event `AUTO_APPROVED`). This replaces today's "no manager" condition.
 - **Pending lists** show only items the user can decide.
 - **Notifications** go to everyone who can decide the item.
 - **Single step in phase 1**: one covering approver's decision is final. Today's MANAGER → HR/FINANCE stages and the leave policy options `MANAGER`, `MANAGER_HR` and `HR_ONLY` can't be expressed without assuming roles, so they become "approval required" until phase 2 chains (see B7). `NO_APPROVAL` stays.
@@ -174,6 +174,7 @@ Step 4 progress:
 - Payslips: done. A run's payslip list and single payslips follow `payslip.view`. Holders of `payslip.view` at any scope other than OWN count as payroll staff for the employees they reach and also see payslips marked ADMINS_ONLY; employees see their own published payslip unless it is ADMINS_ONLY.
 - Files: done. Besides your own files, `employee.manage` over an employee reads and archives all of their files; claim receipts are also readable through `claim.view`, `claim.approve` or `claim.pay`, leave documents through `leave.view` or `leave.approve`, and overtime documents through `overtime.view` or `overtime.approve`. Uploading for someone else needs `employee.manage`, or the matching `*.apply_on_behalf` for request documents. Company logos need company-wide `company.manage` or `settings.manage`.
 - The legacy `privileged` and `mayRead` helpers are removed; no service checks role names any more.
+- Skip-approval: done. Following the frontend role design (`canSkipApprovalOnCreate`), auto-approval no longer follows `<module>.approve`. New permissions `leave.skip_approval`, `claim.skip_approval`, `overtime.skip_approval` and `commission.skip_approval` (employee scope) decide it: a request or record created for another employee whom the creator's skip-approval reaches is approved at once; never your own. `.approve` alone now leaves what you create pending. The starter `hr` role gets all four company-wide; migration `20261221100000_add_skip_approval_permissions` adds them to existing `hr` roles. `line_manager` does not get them.
 
 Notes from step 3:
 - Endpoints use `@Permission` (company-wide) where they were admin-only, so a narrower grant cannot reach a service that does not yet filter by scope. Step 4 moves each endpoint to `@ScopedPermission` as its service learns to filter. Endpoints that had no role guard (applying, approval queues, decisions, payslips) already use `@ScopedPermission`, because their services limit results to the caller's own records and reports.
@@ -250,9 +251,9 @@ Proposed behaviour for each case. Mark ✅ or correct it.
 
 | ID | Use case | Proposed behaviour |
 |---|---|---|
-| C1 | HR (`leave.apply_on_behalf` + `leave.approve` @ `COMPANY`) creates leave for an employee | Saved as `APPROVED`, logged as `AUTO_APPROVED` by the HR user. Same for claim, OT, attendance correction and commission. |
-| C2 | Department head creates OT for their team (has `overtime.apply_on_behalf` + `overtime.approve` @ `HEADED_DEPARTMENTS`) | Auto-approved |
-| C3 | Someone with `apply_on_behalf` but **no** approve covering the employee | Created as `PENDING` and goes through normal approval |
+| C1 | HR (`leave.apply_on_behalf` + `leave.skip_approval` @ `COMPANY`) creates leave for an employee | Saved as `APPROVED`, logged as `AUTO_APPROVED` by the HR user. Same for claim, OT, attendance correction and commission. |
+| C2 | Department head creates OT for their team (has `overtime.apply_on_behalf` + `overtime.skip_approval` @ `HEADED_DEPARTMENTS`) | Auto-approved; with only `overtime.approve` it stays pending |
+| C3 | Someone with `apply_on_behalf` but **no** `skip_approval` covering the employee | Created as `PENDING` and goes through normal approval |
 | C4 | HR creates a request for **themselves** | Not auto-approved; normal flow (B4 applies) |
 | C5 | Leave balance, payroll lock and policy checks on auto-approve | Still enforced; auto-approve only skips the approval step |
 | C6 | Auto-approved item notifications | The employee gets "approved"; no approver notification |

@@ -137,6 +137,11 @@ const definitions = {
     label: 'Approve leave',
     kind: 'employee',
   },
+  'leave.skip_approval': {
+    module: 'leave',
+    label: 'Skip approval when creating leave for others',
+    kind: 'employee',
+  },
 
   // Claim
   'claim.type.manage': {
@@ -154,6 +159,11 @@ const definitions = {
   'claim.approve': {
     module: 'claim',
     label: 'Approve claims',
+    kind: 'employee',
+  },
+  'claim.skip_approval': {
+    module: 'claim',
+    label: 'Skip approval when creating claims for others',
     kind: 'employee',
   },
   'claim.pay': {
@@ -183,6 +193,11 @@ const definitions = {
     label: 'Approve overtime',
     kind: 'employee',
   },
+  'overtime.skip_approval': {
+    module: 'overtime',
+    label: 'Skip approval when creating overtime for others',
+    kind: 'employee',
+  },
 
   // Commission
   'commission.view': {
@@ -198,6 +213,11 @@ const definitions = {
   'commission.approve': {
     module: 'commission',
     label: 'Approve commission records',
+    kind: 'employee',
+  },
+  'commission.skip_approval': {
+    module: 'commission',
+    label: 'Skip approval when creating commission records for others',
     kind: 'employee',
   },
 

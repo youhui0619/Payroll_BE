@@ -3,20 +3,21 @@ import { join } from 'path';
 import { STARTER_ROLES } from './default-roles';
 import { isPermissionKey, PERMISSION_KEYS, scopeAllowed } from './permissions';
 
-const migration = readFileSync(
-  join(
-    __dirname,
-    '../../prisma/migrations/20261216100000_add_dynamic_roles/migration.sql',
-  ),
-  'utf8',
-);
+const read = (name: string) =>
+  readFileSync(
+    join(__dirname, `../../prisma/migrations/${name}/migration.sql`),
+    'utf8',
+  );
+const migration = read('20261216100000_add_dynamic_roles');
+/** Later migrations that add permissions to the starter roles. */
+const additions = [read('20261221100000_add_skip_approval_permissions')];
 
 /** Rows of the VALUES list that ends with `) AS <alias>(`. */
-function valuesRows(alias: string): string[][] {
-  const end = migration.indexOf(`) AS ${alias}(`);
-  const start = migration.lastIndexOf('(VALUES', end);
+function valuesRows(alias: string, sql = migration): string[][] {
+  const end = sql.indexOf(`) AS ${alias}(`);
+  const start = sql.lastIndexOf('(VALUES', end);
   return [
-    ...migration.slice(start + '(VALUES'.length, end).matchAll(/\(([^()]*)\)/g),
+    ...sql.slice(start + '(VALUES'.length, end).matchAll(/\(([^()]*)\)/g),
   ].map((row) =>
     row[1].split(/,\s*/).map((cell) => cell.trim().replace(/^'|'$/g, '')),
   );
@@ -64,8 +65,9 @@ describe('permission catalog and starter roles', () => {
     );
   });
 
-  it('migration inserts exactly the starter role permissions', () => {
-    const fromSql = valuesRows('p')
+  it('migrations insert exactly the starter role permissions', () => {
+    const fromSql = [migration, ...additions]
+      .flatMap((sql) => valuesRows('p', sql))
       .map((row) => row.join(' '))
       .sort();
     const fromCode = STARTER_ROLES.flatMap((role) =>

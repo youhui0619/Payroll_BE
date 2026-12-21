@@ -236,8 +236,8 @@ export class ClaimsService {
   }
 
   /**
-   * Submits the claim. It is approved at once when the submitter may approve
-   * claims for this employee (and it is not their own); otherwise everyone
+   * Submits the claim. It is approved at once when the submitter holds
+   * claim.skip_approval for this employee (and it is not their own); otherwise everyone
    * whose claim.approve reaches the employee is notified.
    */
   private async routeClaim(
@@ -260,7 +260,7 @@ export class ClaimsService {
   ) {
     const autoApprove =
       employee.id !== actor.employeeId &&
-      (await this.access.canFor(actor, 'claim.approve', employee.id, tx));
+      (await this.access.canFor(actor, 'claim.skip_approval', employee.id, tx));
     const submittedAt = new Date();
     const data = await tx.claim.update({
       where: { companyId_id: { companyId: m.companyId, id: claimId } },
@@ -271,7 +271,7 @@ export class ClaimsService {
         managerId: employee.managerId,
         submittedAt,
         decisionComment: autoApprove
-          ? 'Auto-approved: submitted by someone who may approve claims for this employee.'
+          ? 'Auto-approved: submitted by someone who may skip claim approval for this employee.'
           : null,
         decidedBy: autoApprove ? m.userId : null,
         policySnapshot: {

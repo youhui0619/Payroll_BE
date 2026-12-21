@@ -137,7 +137,7 @@ describe('OvertimeService', () => {
     expect(result.data).not.toHaveProperty('departmentName');
   });
 
-  it('auto-approves overtime entered by someone who may approve it', async () => {
+  it('auto-approves overtime entered by a holder of overtime.skip_approval', async () => {
     const db = database();
     db.employee.findFirst.mockResolvedValue({
       id: 'employee',
@@ -167,7 +167,7 @@ describe('OvertimeService', () => {
       hrMember,
       actorOf(hrMember, [
         grant('overtime.apply_on_behalf', 'COMPANY'),
-        grant('overtime.approve', 'COMPANY'),
+        grant('overtime.skip_approval', 'COMPANY'),
       ]),
       {
         employeeId: 'employee',

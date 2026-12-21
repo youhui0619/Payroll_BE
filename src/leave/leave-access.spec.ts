@@ -113,11 +113,11 @@ const input = {
 } as never;
 
 describe('leave by permission', () => {
-  it('auto-approves leave entered for someone the applicant may approve', async () => {
+  it('auto-approves leave entered by a holder of leave.skip_approval', async () => {
     const db = database();
     const hr = actor('hr', [
       grant('leave.apply_on_behalf', 'COMPANY'),
-      grant('leave.approve', 'COMPANY'),
+      grant('leave.skip_approval', 'COMPANY'),
     ]);
     const result = await service(db).create(member('hr'), hr, {
       ...(input as object),

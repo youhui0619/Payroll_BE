@@ -125,11 +125,11 @@ const input = {
 } as never;
 
 describe('claims by permission', () => {
-  it('auto-approves a claim entered for someone the submitter may approve', async () => {
+  it('auto-approves a claim entered by a holder of claim.skip_approval', async () => {
     const db = database();
     const hr = actor('hr', [
       grant('claim.apply_on_behalf', 'COMPANY'),
-      grant('claim.approve', 'COMPANY'),
+      grant('claim.skip_approval', 'COMPANY'),
     ]);
     const result = await service(db).create(member('hr'), hr, {
       ...(input as object),
@@ -137,6 +137,29 @@ describe('claims by permission', () => {
     } as never);
     expect(result.data.status).toBe('APPROVED');
     expect(db.membership.findMany).not.toHaveBeenCalled();
+  });
+
+  it('leaves a claim pending when the submitter may approve but not skip approval', async () => {
+    const db = database();
+    const approver = actor('mgr', [
+      grant('claim.apply_on_behalf', 'COMPANY'),
+      grant('claim.approve', 'COMPANY'),
+    ]);
+    const result = await service(db).create(member('mgr'), approver, {
+      ...(input as object),
+      employeeId: 'emp',
+    } as never);
+    expect(result.data.status).toBe('PENDING');
+  });
+
+  it('never skips approval of your own claim', async () => {
+    const db = database();
+    const self = actor('emp', [
+      grant('claim.apply', 'OWN'),
+      grant('claim.skip_approval', 'COMPANY'),
+    ]);
+    const result = await service(db).create(member('emp'), self, input);
+    expect(result.data.status).toBe('PENDING');
   });
 
   it('leaves an on-behalf claim pending when the submitter cannot approve it', async () => {

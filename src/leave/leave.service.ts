@@ -1189,7 +1189,7 @@ export class LeaveService {
   }
   /**
    * Applies for leave. It is approved at once when the policy needs no
-   * approval, or when the applicant may approve leave for this employee (and
+   * approval, or when the applicant holds leave.skip_approval for this employee (and
    * it is not their own); otherwise everyone whose leave.approve reaches the
    * employee is notified. MANAGER, MANAGER_HR and HR_ONLY policies all mean
    * "approval required" until configurable chains arrive.
@@ -1217,7 +1217,12 @@ export class LeaveService {
         const autoApprove =
           policy.approval !== 'NO_APPROVAL' &&
           employee.id !== actor.employeeId &&
-          (await this.access.canFor(actor, 'leave.approve', employee.id, tx));
+          (await this.access.canFor(
+            actor,
+            'leave.skip_approval',
+            employee.id,
+            tx,
+          ));
         const submittedAt = new Date();
         const status: RequestStatus =
           policy.approval === 'NO_APPROVAL' || autoApprove
@@ -1290,7 +1295,7 @@ export class LeaveService {
             pendingApproverMembershipId: null,
             submittedAt,
             decisionComment: autoApprove
-              ? 'Auto-approved: submitted by someone who may approve leave for this employee.'
+              ? 'Auto-approved: submitted by someone who may skip leave approval for this employee.'
               : null,
             decidedBy: autoApprove ? m.userId : null,
             decidedAt: autoApprove ? submittedAt : null,
