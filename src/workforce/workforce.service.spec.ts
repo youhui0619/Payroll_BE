@@ -165,6 +165,7 @@ describe('WorkforceService', () => {
     expect(result.meta.summary?.statusCounts).toEqual({
       ACTIVE: 0,
       INACTIVE: 2,
+      ALL: 2,
     });
     expect(result.data[0]).toEqual({
       id: 'holiday',

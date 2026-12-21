@@ -19,6 +19,7 @@ import {
   forbidSelfPayChange,
 } from '../common/domain';
 import { paginated } from '../common/page.dto';
+import { makeStatusCounts } from '../common/status-summary';
 import { NumberingService } from '../numbering/numbering.service';
 import {
   CommissionRecordDto,
@@ -505,12 +506,7 @@ export class CommissionService {
     );
     return paginated(await this.serializeRecords(this.db, rows), total, q, {
       summary: {
-        statusCounts: Object.fromEntries(
-          RECORD_STATUSES.map((status, index) => [
-            status,
-            statusCountValues[index],
-          ]),
-        ),
+        statusCounts: makeStatusCounts(RECORD_STATUSES, statusCountValues),
       },
     });
   }
