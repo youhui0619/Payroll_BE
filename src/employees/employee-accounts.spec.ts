@@ -28,7 +28,7 @@ describe('employee accounts', () => {
     db.user.create.mockResolvedValue({ id: 'user' });
     db.membership.create.mockResolvedValue({
       id: 'membership',
-      roles: ['EMPLOYEE'],
+      isOwner: false,
     });
     db.role.findMany.mockResolvedValue([
       { id: 'employee-role', key: 'employee', name: 'Employee' },
@@ -49,7 +49,6 @@ describe('employee accounts', () => {
         companyId: 'company',
         employeeId: 'employee',
         userId: 'user',
-        roles: ['EMPLOYEE'],
       },
     });
     expect(db.membershipRole.createMany).toHaveBeenCalledWith({

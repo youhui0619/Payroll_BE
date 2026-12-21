@@ -5,7 +5,7 @@ const actor = {
   id: 'membership',
   userId: 'owner',
   companyId: 'company',
-  roles: ['OWNER'],
+  isOwner: true,
 } as Membership;
 
 function database() {
@@ -90,7 +90,7 @@ describe('account invitation and reset tokens', () => {
     db.user.create.mockResolvedValue({ id: 'user' });
     db.membership.create.mockResolvedValue({
       id: 'membership',
-      roles: ['EMPLOYEE'],
+      isOwner: false,
     });
     db.role.findMany.mockResolvedValue([
       { id: 'employee-role', key: 'employee', name: 'Employee' },

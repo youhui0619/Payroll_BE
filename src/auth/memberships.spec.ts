@@ -349,15 +349,12 @@ describe('member access administration', () => {
     it('grants owner and keeps the legacy role column in step', async () => {
       const db = database();
       db.membership.findFirst.mockResolvedValue(target());
-      db.membership.findUniqueOrThrow.mockResolvedValue({
-        roles: ['EMPLOYEE'],
-      });
       await new MembershipsService(db).setOwner(me, ownerActor, 'member', {
         isOwner: true,
       });
       expect(db.membership.update).toHaveBeenCalledWith({
         where: { id: 'member' },
-        data: { isOwner: true, roles: ['EMPLOYEE', 'OWNER'] },
+        data: { isOwner: true },
       });
     });
 

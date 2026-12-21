@@ -6,7 +6,7 @@ const membership = {
   userId: 'user',
   companyId: 'company',
   employeeId: 'employee',
-  roles: ['EMPLOYEE'],
+  isOwner: false,
   active: true,
 } as any;
 

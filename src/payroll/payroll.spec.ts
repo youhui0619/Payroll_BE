@@ -4,7 +4,7 @@ import { PayrollService, payrollPeriod } from './payroll.service';
 const member = {
   companyId: 'company',
   userId: 'owner',
-  roles: ['OWNER'],
+  isOwner: true,
 } as Membership;
 function database() {
   const tx: any = {

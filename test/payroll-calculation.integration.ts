@@ -94,7 +94,7 @@ export async function verifyPayrollCalculation(
       companyId: company.id,
       userId: employeeUser.id,
       employeeId: employee.id,
-      roles: ['EMPLOYEE'],
+      isOwner: false,
     },
   });
   await new ComponentDefinitionsService(database).save(actor, {
@@ -495,7 +495,7 @@ export async function verifyPayrollCalculation(
     companyId: company.id,
     userId: employeeUser.id,
     employeeId: employee.id,
-    roles: ['EMPLOYEE'],
+    isOwner: false,
   } as Membership;
   const notifications = new NotificationsService(database);
   const notificationList = await notifications.list(employeeMember, {
@@ -557,7 +557,7 @@ export async function verifyPayrollCalculation(
   const employeeActor = {
     ...actor,
     employeeId: employee.id,
-    roles: ['EMPLOYEE'],
+    isOwner: false,
   } as Membership;
   // The employee may see their own payslip, but not one marked ADMINS_ONLY.
   const employeeAccess = {

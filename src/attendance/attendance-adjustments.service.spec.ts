@@ -6,7 +6,7 @@ const owner = {
   userId: 'owner',
   companyId: 'company',
   employeeId: null,
-  roles: ['OWNER'],
+  isOwner: true,
 } as Membership;
 
 const actorOf = (m: Membership, isOwner: boolean, grants: any[] = []) => ({
@@ -59,7 +59,7 @@ describe('attendance adjustments', () => {
     const employeeMember = {
       ...owner,
       employeeId: 'employee',
-      roles: ['EMPLOYEE'],
+      isOwner: false,
     } as Membership;
     db.attendanceAdjustment.findUnique.mockResolvedValue(null);
     db.employee.findFirst.mockResolvedValue({
@@ -96,7 +96,7 @@ describe('attendance adjustments', () => {
       ...owner,
       userId: 'manager-user',
       employeeId: 'manager',
-      roles: ['EMPLOYEE'],
+      isOwner: false,
     } as Membership;
     db.attendanceAdjustment.findFirst.mockResolvedValue({
       id: 'adjustment',

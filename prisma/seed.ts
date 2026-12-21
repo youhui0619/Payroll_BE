@@ -121,7 +121,7 @@ async function seed() {
         select: {
           id: true,
           memberships: {
-            where: { active: true, roles: { has: 'OWNER' } },
+            where: { active: true, isOwner: true },
             select: { companyId: true },
             take: 1,
           },
@@ -149,7 +149,6 @@ async function seed() {
           data: {
             companyId: company.id,
             userId: user.id,
-            roles: ['OWNER'],
             isOwner: true,
           },
         });
@@ -930,7 +929,12 @@ async function seed() {
       const asOf = day(localDate(new Date(), company.timezone));
       for (const employee of accrualEmployees) {
         for (const policy of accrualPolicies) {
-          const cycle = leaveCycle(policy, employee, accrualEnd, company.financialYearStartMonth);
+          const cycle = leaveCycle(
+            policy,
+            employee,
+            accrualEnd,
+            company.financialYearStartMonth,
+          );
           const amount = leaveEntitlement(policy, employee, cycle, asOf).earned;
           if (amount.isZero()) continue;
           const idempotencyKey = `seed:accrual:2026:${employee.id}:${policy.id}`;

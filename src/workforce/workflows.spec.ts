@@ -9,7 +9,7 @@ const member = {
   userId: 'user',
   companyId: 'company',
   employeeId: 'employee',
-  roles: ['EMPLOYEE'],
+  isOwner: false,
   active: true,
 } as Membership;
 const act = (m: any) => ({
@@ -17,10 +17,8 @@ const act = (m: any) => ({
   companyId: m.companyId,
   userId: m.userId,
   employeeId: m.employeeId,
-  // Legacy admin roles in these fixtures stand for full access.
-  isOwner: (m.roles ?? []).some((role: string) =>
-    ['OWNER', 'HR', 'FINANCE'].includes(role),
-  ),
+  // Admin fixtures (isOwner) stand for full access.
+  isOwner: !!m.isOwner,
   grants: (['leave.view', 'leave.apply'] as const).map((permission) => ({
     permission,
     scope: 'OWN' as const,
@@ -289,8 +287,8 @@ describe('leave balances and decisions', () => {
     db.leaveRequest.groupBy.mockResolvedValue([]);
 
     const result = await new LeaveService(db).overview(
-      { ...member, roles: ['HR'] },
-      act({ ...member, roles: ['HR'] }),
+      { ...member, isOwner: true },
+      act({ ...member, isOwner: true }),
       {
         page: 1,
         pageSize: 20,
@@ -364,8 +362,8 @@ describe('leave balances and decisions', () => {
     db.leaveRequest.count.mockResolvedValueOnce(1).mockResolvedValue(0);
 
     const result = await new LeaveService(db).list(
-      { ...member, roles: ['HR'] },
-      act({ ...member, roles: ['HR'] }),
+      { ...member, isOwner: true },
+      act({ ...member, isOwner: true }),
       { page: 1, pageSize: 20, employeeId: 'employee' },
       true,
     );
@@ -402,8 +400,8 @@ describe('leave balances and decisions', () => {
     db.leaveRequest.count.mockResolvedValue(0);
 
     await new LeaveService(db).pending(
-      { ...member, roles: ['OWNER'] },
-      act({ ...member, roles: ['OWNER'] }),
+      { ...member, isOwner: true },
+      act({ ...member, isOwner: true }),
       { page: 1, pageSize: 20 },
     );
 
@@ -441,8 +439,8 @@ describe('leave balances and decisions', () => {
     db.leaveRequest.count.mockResolvedValue(1);
 
     const result = await new LeaveService(db).pending(
-      { ...member, roles: ['OWNER'] },
-      act({ ...member, roles: ['OWNER'] }),
+      { ...member, isOwner: true },
+      act({ ...member, isOwner: true }),
       { page: 1, pageSize: 20 },
     );
 
@@ -466,8 +464,8 @@ describe('leave balances and decisions', () => {
     db.leaveRequest.count.mockResolvedValue(0);
 
     await new LeaveService(db).pending(
-      { ...member, roles: ['OWNER'] },
-      act({ ...member, roles: ['OWNER'] }),
+      { ...member, isOwner: true },
+      act({ ...member, isOwner: true }),
       { page: 1, pageSize: 20, statuses: ['APPROVED', 'REJECTED'] },
     );
 
@@ -552,8 +550,8 @@ describe('leave balances and decisions', () => {
     db.leaveRequest.findUnique.mockResolvedValue(leave);
     await expect(
       new LeaveService(db).decide(
-        { ...member, employeeId: null, roles: ['HR'] },
-        act({ ...member, employeeId: null, roles: ['HR'] }),
+        { ...member, employeeId: null, isOwner: true },
+        act({ ...member, employeeId: null, isOwner: true }),
         'leave',
         { decision: 'APPROVE' },
       ),
@@ -566,8 +564,8 @@ describe('leave balances and decisions', () => {
     db.leaveRequest.findUnique.mockResolvedValue(leave);
     await expect(
       new LeaveService(db).decide(
-        { ...member, roles: ['HR'] },
-        act({ ...member, roles: ['HR'] }),
+        { ...member, isOwner: true },
+        act({ ...member, isOwner: true }),
         'leave',
         {
           decision: 'APPROVE',
@@ -675,8 +673,8 @@ describe('leave balances and decisions', () => {
     ]);
     db.leaveRequest.update.mockResolvedValue({ ...leave, status: 'APPROVED' });
     await new LeaveService(db).decide(
-      { ...member, userId: 'hr', employeeId: null, roles: ['HR'] },
-      act({ ...member, userId: 'hr', employeeId: null, roles: ['HR'] }),
+      { ...member, userId: 'hr', employeeId: null, isOwner: true },
+      act({ ...member, userId: 'hr', employeeId: null, isOwner: true }),
       'leave',
       { decision: 'APPROVE' },
     );
@@ -707,8 +705,8 @@ describe('leave balances and decisions', () => {
     });
     await expect(
       new LeaveService(db).decide(
-        { ...member, employeeId: null, roles: ['HR'] },
-        act({ ...member, employeeId: null, roles: ['HR'] }),
+        { ...member, employeeId: null, isOwner: true },
+        act({ ...member, employeeId: null, isOwner: true }),
         'leave',
         { decision: 'APPROVE' },
       ),

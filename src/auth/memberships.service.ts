@@ -127,8 +127,6 @@ export class MembershipsService {
           companyId: m.companyId,
           userId: user.id,
           employeeId: d.employeeId,
-          // Legacy column, kept until the cleanup migration removes it.
-          roles: d.employeeId ? ['EMPLOYEE'] : [],
         },
         select: { id: true },
       });
@@ -245,19 +243,9 @@ export class MembershipsService {
           );
         if (row.active) await this.assertAnotherOwner(tx, m, id);
       }
-      const legacy = await tx.membership.findUniqueOrThrow({
-        where: { id },
-        select: { roles: true },
-      });
       await tx.membership.update({
         where: { id },
-        data: {
-          isOwner: d.isOwner,
-          // Legacy column, kept in step until the cleanup migration removes it.
-          roles: d.isOwner
-            ? [...new Set([...legacy.roles, 'OWNER' as const])]
-            : legacy.roles.filter((role) => role !== 'OWNER'),
-        },
+        data: { isOwner: d.isOwner },
       });
       await audit(tx, m, d.isOwner ? 'OWNER_GRANTED' : 'OWNER_REMOVED', id);
       return { data: membershipView(await this.find(tx, m, id)) };

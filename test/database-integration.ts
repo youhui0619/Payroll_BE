@@ -107,7 +107,7 @@ async function main() {
         companyId: company.id,
         userId: user.id,
         employeeId: employee.id,
-        roles: ['EMPLOYEE'],
+        isOwner: false,
       },
     });
     const managerUser = await db.user.create({
@@ -121,13 +121,13 @@ async function main() {
         companyId: company.id,
         userId: managerUser.id,
         employeeId: manager.id,
-        roles: ['EMPLOYEE'],
+        isOwner: false,
       },
     });
     const owner = {
       ...member,
       employeeId: null,
-      roles: ['OWNER'],
+      isOwner: true,
     } as Membership;
     const employeesService = new EmployeesService(db as Database);
     await db.employee.update({
@@ -1024,7 +1024,7 @@ async function main() {
         scanStatus: 'CLEAN',
       },
     });
-    const finance = { ...owner, roles: ['FINANCE'] } as Membership;
+    const finance = { ...owner, isOwner: false } as Membership;
     // Finance here only marks claims paid.
     const financeActor: Actor = {
       ...ownerActor,

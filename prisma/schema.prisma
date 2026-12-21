@@ -6,17 +6,6 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-/// Superseded by Role/RolePermission. Kept until the cleanup migration drops
-/// company_memberships.roles.
-enum LegacyRole {
-  OWNER
-  HR
-  FINANCE
-  EMPLOYEE
-
-  @@map("Role")
-}
-
 /// Which employees a permission grant reaches.
 enum PermissionScope {
   OWN
@@ -220,8 +209,6 @@ model Membership {
   companyId  String    @db.Uuid
   employeeId String?   @db.Uuid
   employee   Employee? @relation(fields: [companyId, employeeId], references: [companyId, id], onDelete: Restrict)
-  /// Superseded by roleAssignments; removed by a later migration.
-  roles      LegacyRole[]
   /// Owners hold every permission. At least one active owner per company.
   isOwner    Boolean   @default(false)
   roleAssignments  MembershipRole[]

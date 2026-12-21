@@ -176,8 +176,6 @@ export class AccountTokensService {
           companyId: token.companyId,
           userId: user.id,
           employeeId: token.employeeId,
-          // Legacy column, kept until the cleanup migration removes it.
-          roles: ['EMPLOYEE'],
         },
       });
       const roles = await assignDefaultRoles(

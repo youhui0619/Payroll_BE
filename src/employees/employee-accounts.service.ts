@@ -55,8 +55,7 @@ export class EmployeeAccountsService {
           );
         const user = await tx.user.create({ data: { email, passwordHash } });
         const membership = await tx.membership.create({
-          // roles: legacy column, kept until the cleanup migration removes it.
-          data: { companyId, employeeId, userId: user.id, roles: ['EMPLOYEE'] },
+          data: { companyId, employeeId, userId: user.id },
         });
         const roles = await assignDefaultRoles(
           tx,

@@ -20,7 +20,6 @@ const member = (roles: string[], employeeId: string | null = 'self') =>
     userId: 'user',
     companyId: 'company',
     employeeId,
-    roles,
     isOwner: roles.includes('OWNER'),
     active: true,
   }) as any;

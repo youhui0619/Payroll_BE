@@ -176,9 +176,9 @@ Attendance self-service includes `POST /api/v1/attendance/adjustments` and `GET 
 
 OWNER/HR can run leave accruals with `POST /api/v1/leave/accruals/run` and `{ "year": 2026 }`. The run uses the policy’s grant method, default/service-tier entitlement and eligibility settings, credits annual grants in full on the first eligible date, calculates earned monthly or service-anniversary grants, and carries prior-year balances according to `NONE`, `LIMITED`, `UNLIMITED` or `HR_REVIEW`. Carry-forward caps use `maximumCarryForward`; HR-review carry is intentionally not auto-posted. Each ledger entry has a deterministic key, so rerunning a year does not duplicate balances. The command is audited; scheduling and expiry jobs remain future work.
 
-## Roles and permissions (in progress)
+## Roles and permissions
 
-Access is moving from the fixed OWNER/HR/FINANCE/EMPLOYEE roles to company-defined roles built from permissions. The design and use cases are in `docs/rbac-plan.md`. Every endpoint now checks permissions; services still use the legacy roles for their internal decisions (which employees a list shows, who approves) until those move to permissions too.
+Access comes only from company-defined roles built from permissions, extra per-member permissions and the owner flag; no code checks role names. The design and use cases are in `docs/rbac-plan.md`.
 
 - **Permissions** are fixed in code: `src/auth/permissions.ts`.
 - **Roles** (`roles`, `role_permissions`) are per company and editable. Each permission in a role has a scope: `OWN`, `DIRECT_REPORTS`, `HEADED_DEPARTMENTS`, `ASSIGNED` or `COMPANY`.
@@ -191,6 +191,7 @@ Endpoints declare what they need:
 - `@Permission(...)`: the permission company-wide. Used for every endpoint that was admin-only.
 - `@ScopedPermission(...)`: the permission at any scope; the service limits the result (applying, approval queues, decisions, payslips).
 - `@OwnPermission(...)`: the permission must cover your own record (`me` endpoints, clock in/out).
+- `@EmployeePermission(param, ...)`: the permission must reach the employee in that route parameter (404 otherwise).
 - No decorator: login only (auth, notifications, files).
 
 Management APIs:
@@ -203,7 +204,7 @@ Management APIs:
 - `POST /api/v1/auth/login` and `GET /api/v1/auth/me` return `isOwner`, `roles`, `extraPermissions` and the effective `permissions`. The legacy `roles` string list is gone.
 - New employee logins (invitation or `POST /employees/:id/account`) get the roles marked `defaultForNewUsers`.
 
-Apply the `20261216100000_add_dynamic_roles` migration to an existing database (PostgreSQL 13+), with the backend stopped. Deploy this code only after the migration: without it, existing users have no roles and only owners can use the API.
+Apply the role migrations to an existing database (PostgreSQL 13+), with the backend stopped, before deploying this code: `20261216100000_add_dynamic_roles`, `20261221100000_add_skip_approval_permissions` and `20261221120000_drop_legacy_membership_roles`. Without them, existing users have no roles and only owners can use the API.
 
 ```powershell
 npx prisma migrate deploy
@@ -213,7 +214,7 @@ npx prisma migrate deploy
 npm run db:generate
 ```
 
-The migration only adds tables and columns. It gives every company the starter roles `hr`, `employee` and `line_manager` (ordinary roles the company may edit or delete), sets `isOwner` for OWNER members, gives HR and FINANCE members `hr`, gives every member linked to an employee `employee`, and gives members who manage active employees `line_manager`. The old `company_memberships.roles` column stays until a later cleanup migration. `npm run db:seed` creates the starter roles for a newly seeded company.
+The migration only adds tables and columns. It gives every company the starter roles `hr`, `employee` and `line_manager` (ordinary roles the company may edit or delete), sets `isOwner` for OWNER members, gives HR and FINANCE members `hr`, gives every member linked to an employee `employee`, and gives members who manage active employees `line_manager`. `20261221100000_add_skip_approval_permissions` gives existing `hr` roles the four `*.skip_approval` permissions. `20261221120000_drop_legacy_membership_roles` then drops the old `company_memberships.roles` column and the `"Role"` enum; run it only after `add_dynamic_roles` has copied owners into `isOwner`. `npm run db:seed` creates the starter roles for a newly seeded company.
 
 ## Later schema changes
 

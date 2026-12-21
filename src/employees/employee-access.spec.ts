@@ -32,7 +32,6 @@ const starterAccess = (key: string) => {
 
 describe('employee HTTP access', () => {
   let app: INestApplication;
-  let roles: string[];
   let roleKey: string;
   const db = {
     membership: { findFirst: jest.fn(), findUniqueOrThrow: jest.fn() },
@@ -70,7 +69,6 @@ describe('employee HTTP access', () => {
     await app.init();
   });
   beforeEach(() => {
-    roles = ['EMPLOYEE'];
     roleKey = 'employee';
     db.membership.findUniqueOrThrow.mockImplementation(async () =>
       starterAccess(roleKey),
@@ -80,7 +78,6 @@ describe('employee HTTP access', () => {
       companyId: 'company',
       userId: 'user',
       employeeId: 'employee',
-      roles,
     }));
     db.employee.findFirst.mockResolvedValue({
       id: 'employee',
@@ -133,7 +130,6 @@ describe('employee HTTP access', () => {
       .expect(403);
   });
   it('rejects role injection in an HR request', async () => {
-    roles = ['HR'];
     roleKey = 'hr';
     await request(app.getHttpServer())
       .post('/api/v1/employees/00000000-0000-4000-8000-000000000001/account')

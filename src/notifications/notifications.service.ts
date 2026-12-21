@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { Membership, Prisma, LegacyRole as Role } from '@prisma/client';
+import { Membership, Prisma } from '@prisma/client';
 import { Database } from '../database.module';
 import { paginated } from '../common/page.dto';
 import {
@@ -87,8 +87,8 @@ export async function notifyEmployeeInTransaction(
 export async function notifyApproversInTransaction(
   tx: Prisma.TransactionClient,
   input: Omit<NotificationCreate, 'userId'> & {
+    /** Notifies the login linked to this employee. */
     employeeId?: string;
-    roles?: Role[];
     /** Exact recipients, e.g. from AccessService.holders; takes precedence. */
     userIds?: string[];
     settingKey?: 'leaveApplications' | 'claims';
@@ -104,25 +104,23 @@ export async function notifyApproversInTransaction(
   }
   const memberships = input.userIds
     ? [...new Set(input.userIds)].map((userId) => ({ userId }))
-    : await tx.membership.findMany({
-        where: {
-          companyId: input.companyId,
-          active: true,
-          ...(input.employeeId
-            ? { employeeId: input.employeeId }
-            : { roles: { hasSome: input.roles ?? [] } }),
-        },
-        select: { userId: true },
-      });
+    : input.employeeId
+      ? await tx.membership.findMany({
+          where: {
+            companyId: input.companyId,
+            active: true,
+            employeeId: input.employeeId,
+          },
+          select: { userId: true },
+        })
+      : [];
   const {
     employeeId: _employeeId,
-    roles: _roles,
     userIds: _userIds,
     settingKey: _settingKey,
     ...notification
   } = input;
   void _employeeId;
-  void _roles;
   void _userIds;
   void _settingKey;
   for (const membership of memberships) {

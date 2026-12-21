@@ -29,7 +29,7 @@ describe('private file boundary', () => {
     ).list(
       {
         companyId: 'company',
-        roles: ['EMPLOYEE'],
+        isOwner: false,
         employeeId: null,
       } as Membership,
       actor(null),
@@ -78,7 +78,7 @@ describe('private file boundary', () => {
     const m = {
       companyId: 'company',
       employeeId: 'self',
-      roles: ['FINANCE'],
+      isOwner: false,
     } as Membership;
     await expect(
       new FilesService(db as never, {} as never, {} as never).authorized(
@@ -105,7 +105,7 @@ describe('private file boundary', () => {
     };
     await expect(
       new FilesService(db as never, {} as never, {} as never).authorized(
-        { companyId: 'company', roles: ['FINANCE'] } as Membership,
+        { companyId: 'company', isOwner: false } as Membership,
         finance,
         'file',
       ),
