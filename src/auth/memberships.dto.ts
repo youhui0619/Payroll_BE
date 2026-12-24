@@ -23,7 +23,7 @@ const booleanQuery = ({ value }: { value: unknown }) => {
   return value;
 };
 
-export class MembershipQueryDto extends PageDto {
+export class UserQueryDto extends PageDto {
   @ApiPropertyOptional({ description: 'Only members holding this role.' })
   @IsOptional()
   @Transform(emptyStringAsUndefined)

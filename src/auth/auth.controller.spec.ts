@@ -69,7 +69,6 @@ describe('AuthController', () => {
           name: 'Owner User',
           email: 'owner@example.com',
           companyId: 'company',
-          membershipId: 'membership',
           employeeId: 'employee',
           ...summary,
         },

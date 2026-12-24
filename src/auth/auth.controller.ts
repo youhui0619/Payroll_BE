@@ -65,7 +65,7 @@ export class AuthController {
     });
     if (memberships.length !== 1)
       throw new UnauthorizedException(
-        'A single active company membership is required.',
+        'This account has no active company access.',
       );
     await this.db.user.update({
       where: { id: user.id },
@@ -83,7 +83,6 @@ export class AuthController {
       name: user.fullName || m.employee?.name || null,
       email: user.email,
       companyId: m.companyId,
-      membershipId: m.id,
       employeeId: m.employeeId,
       ...(await this.access.summary(m.id)),
     };
@@ -119,7 +118,6 @@ export class AuthController {
       data: {
         userId: m.userId,
         companyId: m.companyId,
-        membershipId: m.id,
         employeeId: m.employeeId,
         ...(await this.access.summary(m.id)),
       },

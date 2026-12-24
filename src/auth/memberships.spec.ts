@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import { Membership, PermissionScope } from '@prisma/client';
 import { MembershipsService } from './memberships.service';
 import { Actor, Grant } from './access';
@@ -60,6 +61,7 @@ function database() {
   const db: any = {
     membership: {
       findFirst: jest.fn(),
+      findUnique: jest.fn(),
       findUniqueOrThrow: jest.fn(),
       count: jest.fn(),
       update: jest.fn(),
@@ -86,6 +88,37 @@ const role = (id: string, permissions: Grant[], active = true) => ({
 });
 
 describe('member access administration', () => {
+  describe('user ids', () => {
+    it('finds the membership behind a user id in this company only', async () => {
+      const db = database();
+      db.membership.findUnique.mockResolvedValue({ id: 'member' });
+      await expect(new MembershipsService(db).idFor(me, 'other')).resolves.toBe(
+        'member',
+      );
+      expect(db.membership.findUnique).toHaveBeenCalledWith({
+        where: { companyId_userId: { companyId: 'company', userId: 'other' } },
+        select: { id: true },
+      });
+    });
+
+    it('returns 404 for a user outside the company', async () => {
+      const db = database();
+      db.membership.findUnique.mockResolvedValue(null);
+      await expect(
+        new MembershipsService(db).idFor(me, 'stranger'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('shows the user id as id and hides the membership id', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      const result = await new MembershipsService(db).get(me, 'member');
+      expect(result.data).toMatchObject({ id: 'other' });
+      expect(JSON.stringify(result.data)).not.toContain('"member"');
+      expect(result.data).not.toHaveProperty('userId');
+    });
+  });
+
   describe('update', () => {
     it('prevents deactivating yourself', async () => {
       const db = database();

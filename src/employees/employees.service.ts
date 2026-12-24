@@ -569,7 +569,6 @@ export class EmployeesService {
         employeeWorkSchedule: true,
         membership: {
           select: {
-            id: true,
             active: true,
             isOwner: true,
             user: { select: { id: true, email: true, fullName: true } },
@@ -579,7 +578,7 @@ export class EmployeesService {
       },
     });
     if (!data) throw new NotFoundException();
-    const { employeeWorkSchedule, schedule, ...employee } = data;
+    const { employeeWorkSchedule, schedule, membership, ...employee } = data;
     const salaries = (data.salaries ?? []).map((salary) => ({
       ...salary,
       amount: salary.amount.toFixed(2),
@@ -591,6 +590,16 @@ export class EmployeesService {
     return {
       data: {
         ...this.employeePresentation(employee),
+        // The employee's login, by user id; the membership stays internal.
+        user: membership
+          ? {
+              id: membership.user.id,
+              email: membership.user.email,
+              fullName: membership.user.fullName,
+              active: membership.active,
+              isOwner: membership.isOwner,
+            }
+          : null,
         overtimeHourlyRate: employee.overtimeHourlyRate?.toNumber() ?? null,
         medicalLeaveEntitlement:
           employee.medicalLeaveEntitlement?.toNumber() ?? null,

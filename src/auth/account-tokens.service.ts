@@ -200,7 +200,6 @@ export class AccountTokensService {
       return {
         data: {
           userId: user.id,
-          membershipId: membership.id,
           employeeId: token.employeeId,
           email: token.email,
           roles,
@@ -229,8 +228,7 @@ export class AccountTokensService {
           ...accessSelect,
         },
       });
-      if (!membership)
-        fail('MEMBERSHIP_NOT_FOUND', 'Active membership not found.', 404);
+      if (!membership) fail('USER_NOT_FOUND', 'Active user not found.', 404);
       // The issuer receives the reset token, so it hands over the account:
       // only for members whose access the issuer could grant themselves.
       if (
@@ -277,7 +275,7 @@ export class AccountTokensService {
           token: rawToken,
           tokenType: 'PASSWORD_RESET',
           expiresAt,
-          membershipId,
+          userId: membership.userId,
         },
       };
     }, serializable);

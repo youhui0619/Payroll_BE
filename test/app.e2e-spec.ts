@@ -91,7 +91,7 @@ describe('application HTTP contract', () => {
   });
   it('protects newly registered business routes', async () => {
     for (const path of [
-      '/memberships',
+      '/users',
       '/payroll/runs',
       '/dashboard',
       '/notifications',
@@ -107,7 +107,7 @@ describe('application HTTP contract', () => {
       ]);
     }
   });
-  it('generates a document containing payroll and membership APIs', () => {
+  it('generates a document containing payroll and user APIs', () => {
     const doc = openApi(app);
     expect(doc.paths['/api/v1/payroll/runs/{id}/preflight'].get).toBeDefined();
     expect(doc.paths['/api/v1/payroll/runs/{id}/employees'].get).toBeDefined();
@@ -118,7 +118,7 @@ describe('application HTTP contract', () => {
       ].post,
     ).toBeDefined();
     expect(doc.components.schemas.CalculationPreviewDto).toBeDefined();
-    expect(doc.paths['/api/v1/memberships'].post).toBeDefined();
+    expect(doc.paths['/api/v1/users'].post).toBeDefined();
     expect(doc.components.schemas.ApiError).toBeDefined();
     expect(doc.components.schemas.LeaveBalanceResponseDto).toBeDefined();
     expect(doc.components.schemas.CatalogResponseDto).toBeDefined();
@@ -922,7 +922,7 @@ describe('application HTTP contract', () => {
         access: role,
       });
       await request(app.getHttpServer())
-        .post('/api/v1/memberships')
+        .post('/api/v1/users')
         .set('Authorization', 'Bearer ' + token)
         .send({})
         .expect(403);
@@ -933,7 +933,7 @@ describe('application HTTP contract', () => {
       access: 'owner',
     });
     const response = await request(app.getHttpServer())
-      .post('/api/v1/memberships')
+      .post('/api/v1/users')
       .set('Authorization', 'Bearer ' + token)
       .send({ email: 'hr@example.test', password: 'short', roles: ['OWNER'] })
       .expect(400);

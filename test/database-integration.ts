@@ -248,7 +248,11 @@ async function main() {
         isOwner: true,
         grants: [],
       },
-      activated.data.membershipId,
+      (
+        await db.membership.findFirstOrThrow({
+          where: { userId: activated.data.userId },
+        })
+      ).id,
     );
     await accountTokens.resetPassword({
       token: reset.data.token,

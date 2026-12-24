@@ -66,7 +66,6 @@ export class EmployeeAccountsService {
         return {
           data: {
             userId: user.id,
-            membershipId: membership.id,
             employeeId,
             email,
             roles,

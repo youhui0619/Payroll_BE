@@ -51,7 +51,7 @@ const grantKey = (grant: { permission: string; scope: PermissionScope }) =>
 
 /**
  * Company-defined roles. A role is a set of permissions, each with a scope.
- * Members get roles through `PUT /memberships/:id/roles`.
+ * Members get roles through `PUT /users/:userId/roles`.
  */
 @Injectable()
 export class RolesService {

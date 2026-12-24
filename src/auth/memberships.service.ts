@@ -14,7 +14,7 @@ import {
 } from '../common/status-summary';
 import {
   CreateMemberDto,
-  MembershipQueryDto,
+  UserQueryDto,
   SetOwnerDto,
   UpdateMemberDto,
 } from './memberships.dto';
@@ -50,7 +50,7 @@ const serializable = { isolationLevel: 'Serializable' as const };
 export class MembershipsService {
   constructor(private db: Database) {}
 
-  async list(m: Membership, q: MembershipQueryDto) {
+  async list(m: Membership, q: UserQueryDto) {
     const search = q.search?.trim();
     const baseWhere: Prisma.MembershipWhereInput = {
       companyId: m.companyId,
@@ -250,6 +250,16 @@ export class MembershipsService {
       await audit(tx, m, d.isOwner ? 'OWNER_GRANTED' : 'OWNER_REMOVED', id);
       return { data: membershipView(await this.find(tx, m, id)) };
     }, serializable);
+  }
+
+  /** The membership behind a user id in this company; the API speaks in user ids. */
+  async idFor(m: Membership, userId: string) {
+    const row = await this.db.membership.findUnique({
+      where: { companyId_userId: { companyId: m.companyId, userId } },
+      select: { id: true },
+    });
+    if (!row) throw new NotFoundException();
+    return row.id;
   }
 
   private async find(tx: Tx | Database, m: Membership, id: string) {

@@ -168,7 +168,7 @@ Use a unique password in practice and share it privately. The API stores a passw
 
 The employee can log in through `/api/v1/auth/login`, change their password, and call `GET /api/v1/employees/me`. This returns their linked active profile only (identity, contact email, joining date, department and position IDs). An unlinked/inactive employee profile returns 404. The employee role cannot list staff, read other profiles, provision accounts, or read the administrative salary-history endpoints. `/api/v1/auth/me` now includes `employeeId` (null for unlinked memberships).
 
-Owners can issue a one-time administrative reset token with `POST /api/v1/memberships/:id/password-reset`; the account completes it through public `POST /api/v1/auth/reset-password`. Issuing or completing a reset invalidates earlier reset tokens and existing JWTs. Tokens are hashed at rest, expire, are single-use, and are never written to logs. Email delivery is intentionally behind a future adapter; the current response is the handoff boundary for FE/development.
+Owners can issue a one-time administrative reset token with `POST /api/v1/users/:userId/password-reset`; the account completes it through public `POST /api/v1/auth/reset-password`. Issuing or completing a reset invalidates earlier reset tokens and existing JWTs. Tokens are hashed at rest, expire, are single-use, and are never written to logs. Email delivery is intentionally behind a future adapter; the current response is the handoff boundary for FE/development.
 
 OWNER/HR can use the explicit employee lifecycle commands `POST /api/v1/employees/:id/activate`, `/confirm`, `/resign`, `/terminate`, and `/archive`. Each accepts an optional `effectiveDate`; resign, terminate and archive also require a reason. Commands are tenant-scoped, reject invalid transitions and dates before joining, block calculated/finalized payroll periods, and record the actor, previous state, new state and effective date in the audit log. Historical employee rows are retained; archive is a soft state change.
 
@@ -198,8 +198,9 @@ Management APIs:
 
 - `GET /api/v1/permissions`: the permission catalog with each permission's allowed scopes.
 - `GET|POST /api/v1/roles`, `GET|PATCH|DELETE /api/v1/roles/:id`, `PUT /api/v1/roles/:id/permissions` (`role.manage`). A role still assigned cannot be deleted; deactivate it instead.
-- `PUT /api/v1/memberships/:id/roles` with `[{ roleId, locationIds, departmentIds }]` and `PUT /api/v1/memberships/:id/permissions` (`user.manage`). Nobody changes their own access, and only owners change an owner's.
-- `PATCH /api/v1/memberships/:id/owner` `{ isOwner }`: owners only; at least one active owner remains.
+- `PUT /api/v1/users/:userId/roles` with `[{ roleId, locationIds, departmentIds }]` and `PUT /api/v1/users/:userId/permissions` (`user.manage`). Nobody changes their own access, and only owners change an owner's.
+- `PATCH /api/v1/users/:userId/owner` `{ isOwner }`: owners only; at least one active owner remains.
+- The API speaks in **user ids** only. `/users` and `/users/:userId` return `id` = the user id; the company membership that holds a user's access (`company_memberships`) stays internal, and `/auth/login`, `/auth/me` and the employee detail (`user: { id, email, fullName, active, isOwner }`) expose no membership id.
 - Non-owners can only grant permissions they hold, and company-wide unless the grant is `OWN`. They cannot issue a password reset for a member with more access than themselves.
 - `POST /api/v1/auth/login` and `GET /api/v1/auth/me` return `isOwner`, `roles`, `extraPermissions` and the effective `permissions`. The legacy `roles` string list is gone.
 - New employee logins (invitation or `POST /employees/:id/account`) get the roles marked `defaultForNewUsers`.
@@ -240,7 +241,7 @@ npm run db:generate
 
 Swagger at `/docs` is the route reference. All business routes use `/api/v1`.
 
-- Owners can create HR, Finance, Owner or Employee logins with `POST /memberships` and change company access using `PATCH /memberships/:id`. Create bodies contain email, password (8+ characters), roles, and optional employeeId. Update bodies contain roles and active. Existing global accounts cannot be attached through this endpoint. Only owners can assign privileged roles; an owner cannot remove their own owner access.
+- Users with `user.manage` create logins with `POST /users` and update name or active flag with `PATCH /users/:userId`. Create bodies contain email, password (8+ characters), optional role assignments, and optional employeeId. Existing global accounts cannot be attached through this endpoint. Roles, extra permissions and owner use the endpoints above.
 - Assign a reporting manager, location and schedule using `PATCH /employees/:id/assignment`. Configure work locations, schedules and public holidays first.
 - Linked employees clock in/out using attendance endpoints with UUID idempotency keys. Times come from the server. Only one open session is allowed per employee.
 - Configure leave policies, grant opening balances, then create leave applications. Creation validates eligibility, schedules, holidays and notice, then routes the request for approval immediately. Pending applications reserve balance; final approval posts usage; eligible cancellation reverses it.

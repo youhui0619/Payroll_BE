@@ -101,7 +101,6 @@ describe('account invitation and reset tokens', () => {
     });
     expect(result.data).toMatchObject({
       userId: 'user',
-      membershipId: 'membership',
       employeeId: 'employee',
       roles: [{ id: 'employee-role', key: 'employee', name: 'Employee' }],
     });

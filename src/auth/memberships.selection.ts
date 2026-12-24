@@ -16,12 +16,14 @@ type MembershipRow = Prisma.MembershipGetPayload<{
   select: typeof membershipSelection;
 }>;
 
-/** API view of a member: identity plus owner flag, roles, extra and effective permissions. */
+/**
+ * API view of a user: identity plus owner flag, roles, extra and effective
+ * permissions. `id` is the user id; the membership id stays internal.
+ */
 export function membershipView(row: MembershipRow) {
   return {
-    id: row.id,
+    id: row.userId,
     companyId: row.companyId,
-    userId: row.userId,
     employeeId: row.employeeId,
     employee: row.employee,
     active: row.active,
