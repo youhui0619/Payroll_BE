@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Membership, Prisma } from '@prisma/client';
+import { isUUID } from 'class-validator';
 import { Database } from '../database.module';
 import { hashPassword } from './password';
 import { audit, fail } from '../common/domain';
@@ -60,7 +61,9 @@ export class MembershipsService {
       ...(search
         ? {
             OR: [
-              { id: search },
+              // The API speaks in user ids; the id column is a UUID, so only
+              // compare a search that is one.
+              ...(isUUID(search) ? [{ userId: search }] : []),
               { user: { email: { contains: search, mode: 'insensitive' } } },
               {
                 user: { fullName: { contains: search, mode: 'insensitive' } },
@@ -181,6 +184,15 @@ export class MembershipsService {
       });
       return { data: membershipView(await this.find(tx, m, id)) };
     }, serializable);
+  }
+
+  /**
+   * Switches the user between active and inactive, like the other modules'
+   * deactivate endpoints, with the same rules as PATCH { active }.
+   */
+  async toggleActive(m: Membership, actor: Actor, id: string) {
+    const row = await this.find(this.db, m, id);
+    return this.update(m, actor, id, { active: !row.active });
   }
 
   async setRoles(

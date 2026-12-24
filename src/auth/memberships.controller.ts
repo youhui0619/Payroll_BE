@@ -67,6 +67,18 @@ export class MembershipsController {
     );
   }
 
+  /** Switches the user between active and inactive. */
+  @Post(':userId/deactivate') async deactivate(
+    @Req() r: TenantRequest,
+    @Param('userId', ParseUUIDPipe) userId: string,
+  ) {
+    return this.service.toggleActive(
+      r.membership,
+      r.actor,
+      await this.service.idFor(r.membership, userId),
+    );
+  }
+
   /** Replaces the user's roles, each optionally limited to branches/departments. */
   @Patch(':userId/roles') async setRoles(
     @Req() r: TenantRequest,

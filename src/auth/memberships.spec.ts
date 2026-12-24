@@ -88,6 +88,70 @@ const role = (id: string, permissions: Grant[], active = true) => ({
 });
 
 describe('member access administration', () => {
+  describe('deactivate toggle', () => {
+    it('switches an active user to inactive and back', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target({ active: true }));
+      await new MembershipsService(db).toggleActive(me, ownerActor, 'member');
+      expect(db.membership.update).toHaveBeenCalledWith({
+        where: { id: 'member' },
+        data: { active: false },
+      });
+
+      db.membership.update.mockClear();
+      db.membership.findFirst.mockResolvedValue(target({ active: false }));
+      await new MembershipsService(db).toggleActive(me, ownerActor, 'member');
+      expect(db.membership.update).toHaveBeenCalledWith({
+        where: { id: 'member' },
+        data: { active: true },
+      });
+    });
+
+    it('keeps the update rules: no self, no last owner', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target({ userId: 'me' }));
+      await expect(
+        new MembershipsService(db).toggleActive(me, ownerActor, 'member'),
+      ).rejects.toMatchObject({ response: { code: 'SELF_ACCESS_REMOVAL' } });
+
+      db.membership.findFirst.mockResolvedValue(target({ isOwner: true }));
+      db.membership.count.mockResolvedValue(0);
+      await expect(
+        new MembershipsService(db).toggleActive(me, ownerActor, 'member'),
+      ).rejects.toMatchObject({ response: { code: 'LAST_OWNER' } });
+      expect(db.membership.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('search', () => {
+    const run = async (search: string) => {
+      const db = database();
+      db.membership.findMany = jest.fn().mockResolvedValue([]);
+      db.membership.count.mockResolvedValue(0);
+      db.$transaction = jest.fn((input: any) =>
+        Array.isArray(input) ? Promise.all(input) : input(db),
+      );
+      await new MembershipsService(db).list(me, {
+        page: 1,
+        pageSize: 20,
+        search,
+      } as never);
+      return db.membership.findMany.mock.calls[0][0].where.OR;
+    };
+
+    it('matches name or email for ordinary text, never an id', async () => {
+      const or = await run('ali');
+      expect(or).toHaveLength(2);
+      expect(JSON.stringify(or)).not.toContain('"id"');
+      expect(JSON.stringify(or)).not.toContain('userId');
+    });
+
+    it('matches the user id when the search is a UUID', async () => {
+      const id = '0f8fad5b-d9cb-469f-a165-70867728950e';
+      expect(await run(id)).toContainEqual({ userId: id });
+    });
+  });
+
   describe('user ids', () => {
     it('finds the membership behind a user id in this company only', async () => {
       const db = database();
