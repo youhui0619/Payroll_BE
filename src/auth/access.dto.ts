@@ -1,4 +1,5 @@
 import {
+  ApiHideProperty,
   ApiProperty,
   ApiPropertyOptional,
   IntersectionType,
@@ -6,6 +7,7 @@ import {
 import { PermissionScope } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
+  Allow,
   ArrayMaxSize,
   ArrayUnique,
   IsArray,
@@ -46,10 +48,18 @@ export class CoverageDto {
 export class GrantDto {
   @ApiProperty({
     enum: PERMISSION_KEYS,
-    description: 'Permission key, as `key` in GET /permissions.',
+    description:
+      'Permission key, as `key` in GET /permissions. A GET /permissions entry may be sent as-is: its module, label, kind and scopes are ignored.',
   })
   @IsIn(PERMISSION_KEYS)
   key: PermissionKey;
+
+  // Catalog-only fields, accepted so a GET /permissions entry can be sent
+  // unchanged. They are never read or stored.
+  @ApiHideProperty() @Allow() module?: unknown;
+  @ApiHideProperty() @Allow() label?: unknown;
+  @ApiHideProperty() @Allow() kind?: unknown;
+  @ApiHideProperty() @Allow() scopes?: unknown;
 
   @ApiPropertyOptional({
     enum: PermissionScope,
@@ -72,12 +82,20 @@ export class MemberPermissionDto extends IntersectionType(
   CoverageDto,
 ) {}
 
-/** A grant as the services use it: `key` becomes `permission`, scope filled in. */
-export function toGrant<T extends GrantDto>({ key, scope, ...rest }: T) {
-  return { ...rest, permission: key, scope: scope ?? defaultScope(key) };
+/**
+ * A grant as the services use it: `key` becomes `permission`, scope filled
+ * in. Only known fields are kept, so catalog fields are dropped.
+ */
+export function toGrant(grant: GrantDto & CoverageDto) {
+  return {
+    permission: grant.key,
+    scope: grant.scope ?? defaultScope(grant.key),
+    locationIds: grant.locationIds,
+    departmentIds: grant.departmentIds,
+  };
 }
 
-export type MemberGrant = ReturnType<typeof toGrant<MemberPermissionDto>>;
+export type MemberGrant = ReturnType<typeof toGrant>;
 
 export class SetMemberRolesDto {
   @ApiProperty({ type: [RoleAssignmentDto] })
