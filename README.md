@@ -217,6 +217,126 @@ npm run db:generate
 
 The migration only adds tables and columns. It gives every company the starter roles `hr`, `employee` and `line_manager` (ordinary roles the company may edit or delete), sets `isOwner` for OWNER members, gives HR and FINANCE members `hr`, gives every member linked to an employee `employee`, and gives members who manage active employees `line_manager`. `20261221100000_add_skip_approval_permissions` gives existing `hr` roles the four `*.skip_approval` permissions. `20261221120000_drop_legacy_membership_roles` then drops the old `company_memberships.roles` column and the `"Role"` enum; run it only after `add_dynamic_roles` has copied owners into `isOwner`. `npm run db:seed` creates the starter roles for a newly seeded company.
 
+### Frontend guide: using permissions
+
+The backend decides access; the frontend only uses permissions to choose what to show. Never hard-code role names (`hr`, `employee`, …): companies rename, edit and delete roles. Check **permission keys** instead.
+
+#### 1. Read the current user's access
+
+`POST /api/v1/auth/login` (inside `data.user`) and `GET /api/v1/auth/me` (inside `data`) return:
+
+```json
+{
+  "userId": "…", "companyId": "…", "employeeId": "…",
+  "isOwner": false,
+  "roles": [
+    { "assignmentId": "…", "roleId": "…", "key": "branch_hr", "name": "Branch HR",
+      "active": true, "locationIds": ["<branch A>"], "departmentIds": [] }
+  ],
+  "extraPermissions": [
+    { "permission": "claim.approve", "scope": "ASSIGNED", "locationIds": ["<branch A>"], "departmentIds": [] }
+  ],
+  "permissions": [
+    { "permission": "leave.approve", "scope": "ASSIGNED", "locationIds": ["<branch A>"], "departmentIds": [] },
+    { "permission": "leave.apply", "scope": "OWN", "locationIds": [], "departmentIds": [] }
+  ]
+}
+```
+
+- Login returns the user id as `id`; `/auth/me` returns it as `userId`.
+- `permissions` is the **effective** list: every active role's permissions plus the extra permissions. Use this one for UI checks; `roles` and `extraPermissions` are for displaying and editing access.
+- The same key can appear more than once with different scopes (from different roles).
+- **Owners:** `isOwner: true` means every permission. Their `permissions` list may be empty, so always check `isOwner` first.
+- Reload `/auth/me` after changing roles or after a 403, since access changes apply on the next request.
+
+#### 2. Check a permission
+
+```ts
+const can = (me: Me, key: string) =>
+  me.isOwner || me.permissions.some((p) => p.permission === key);
+
+const canAny = (me: Me, ...keys: string[]) => keys.some((key) => can(me, key));
+```
+
+Scope decides **which employees** the user covers, and the API already filters lists by it. The frontend only needs to know whether the user holds the key at all. Do not filter lists again by branch or department on the client.
+
+#### 3. Map screens to permissions
+
+| Show… | When the user has |
+|---|---|
+| My leave / claims / overtime pages, apply buttons | `leave.apply` / `claim.apply` / `overtime.apply` |
+| Clock in/out | `attendance.clock` |
+| My payslips | `payslip.view` |
+| Employees menu | `employee.view` |
+| Add / edit employee | `employee.manage` |
+| Salary section on employee detail | `employee.salary.view` (the API leaves salary out otherwise) |
+| "Apply on behalf" buttons | `leave.apply_on_behalf` / `claim.apply_on_behalf` / `overtime.apply_on_behalf` |
+| Approval inbox (`/leave/pending`, `/claims/pending`, `/overtime/pending`, `/attendance/adjustments/pending`, `/commission/records/pending`) | the matching `*.approve` |
+| Approve / reject buttons | the matching `*.approve`, and the request is not the user's own |
+| Mark claim paid | `claim.pay` |
+| Leave / claim / overtime lists of other people | `leave.view` / `claim.view` / `overtime.view` |
+| Commission | `commission.view` / `commission.manage` / `commission.approve` |
+| Payroll runs | `payroll.view`; buttons: `payroll.run.prepare`, `payroll.run.approve`, `payroll.run.publish`, `payroll.run.pay` |
+| Payroll / tax profile tabs | `payroll.profile.view` / `payroll.profile.manage` |
+| Reports and dashboard | `report.view` |
+| Departments, positions, locations, schedules, holidays | `organization.manage` |
+| Leave policies, claim types | `leave.policy.manage`, `claim.type.manage` |
+| Company profile, settings | `company.manage`, `settings.manage` |
+| Statutory rules | `statutory.view` / `statutory.manage` |
+| Users screen | `user.view` (read) / `user.manage` (edit) |
+| Roles screen | `role.manage` |
+| Owner toggle | `isOwner` only |
+
+`GET /api/v1/permissions` returns all keys with `module`, `label`, `kind` and allowed `scopes`.
+
+#### 4. Handle responses
+
+- **403 `FORBIDDEN`**: the user lacks the permission. Hide the action, or show "You don't have access".
+- **404 `NOT_FOUND`**: also returned for records **outside the user's scope** (another branch's employee or claim), so the API does not reveal they exist. Show "Not found".
+- Creating leave, a claim, overtime or commission **for someone else** comes back `APPROVED` straight away when the creator holds the matching `*.skip_approval` for that employee; otherwise it is `PENDING`. Read the returned `status` instead of assuming.
+- A user's **own** request is never auto-approved and they can never approve it, even with `*.approve`.
+
+#### 5. Build the role editor
+
+1. `GET /api/v1/permissions` and group by `module`. Show each key's `label`.
+2. Offer only the scopes in that key's `scopes`. Keys with `kind: "self"` only allow `OWN`; `kind: "company"` only `COMPANY`.
+3. Save with `POST /api/v1/roles` `{ name, description?, defaultForNewUsers?, permissions: [{ permission, scope }] }`, or `PUT /api/v1/roles/:id/permissions` `{ permissions: [...] }` (replaces the whole list).
+4. Edit name, description, active and default with `PATCH /api/v1/roles/:id`. Delete with `DELETE /api/v1/roles/:id`; a role still given to users returns 409 `ROLE_IN_USE`, so deactivate it instead.
+
+Scope meanings for labels:
+
+| Scope | Covers |
+|---|---|
+| `OWN` | The user's own record |
+| `DIRECT_REPORTS` | Employees whose manager is the user |
+| `HEADED_DEPARTMENTS` | Departments the user heads, sub-departments included |
+| `ASSIGNED` | The branches and departments picked when the role is given to a user |
+| `COMPANY` | Everyone |
+
+#### 6. Build the user access screen
+
+All user endpoints take the **user id** (`GET /api/v1/users` returns it as `id`).
+
+- **Roles:** `PUT /api/v1/users/:userId/roles` `{ "roles": [{ "roleId": "…", "locationIds": ["…"], "departmentIds": ["…"] }] }` replaces all of the user's roles. Branches and departments only affect the role's `ASSIGNED` permissions. Leave both empty for all branches. When both are set, an employee must match both. Offer a branch picker (`GET /api/v1/work-locations`) and a department picker (`GET /api/v1/departments`) for each role row; `user.view` and `user.manage` can read both.
+- **Extra permissions:** `PUT /api/v1/users/:userId/permissions` `{ "permissions": [{ "permission": "claim.approve", "scope": "ASSIGNED", "locationIds": ["…"], "departmentIds": [] }] }`. Branches and departments are only allowed with `ASSIGNED`. Send `[]` to remove all extras.
+- **Owner:** `PATCH /api/v1/users/:userId/owner` `{ "isOwner": true }`. Owners only.
+- **New logins** from `POST /api/v1/employees/:id/account` or an accepted invitation get the roles marked `defaultForNewUsers` (the starter `employee` role), so they can use self-service straight away.
+
+Errors to show on this screen:
+
+| Code | Meaning |
+|---|---|
+| `SELF_ACCESS_CHANGE` | Users cannot change their own roles or permissions; hide the controls for the logged-in user |
+| `SELF_ACCESS_REMOVAL` | Users cannot deactivate themselves or remove their own owner flag |
+| `LAST_OWNER` | At least one active owner must remain |
+| `PERMISSION_NOT_GRANTABLE` | A non-owner tried to grant a permission they do not hold company-wide |
+| `INVALID_SCOPE` | The scope is not in that permission's `scopes` |
+| `COVERAGE_NOT_ALLOWED` | Branches or departments sent with a scope other than `ASSIGNED` |
+| `INVALID_ROLE`, `ROLE_INACTIVE`, `INVALID_LOCATION`, `INVALID_DEPARTMENT` | An id does not exist in the company, or the role is inactive |
+| `DUPLICATE_ROLE`, `DUPLICATE_PERMISSION` | The same role or permission was sent twice |
+
+A non-owner editor can only grant keys they hold at `COMPANY` scope (or `OWN` keys), and only an owner can edit another owner. Disable those options in the UI to avoid the errors above.
+
 ## Later schema changes
 
 Keep `prisma/schema.prisma` and new migration files in sync. Preserve the existing init and all later migrations, including their check constraints and partial indexes. Do not consolidate migration history or rewrite applied SQL. The user ended the single-init workflow on 2026-11-23.
