@@ -135,7 +135,7 @@ Only these need nothing but a login: login, `/auth/me`, change password, and you
 
 ### 2.6 New endpoints
 
-`GET /permissions`, CRUD `/roles`, `PUT /roles/:id/permissions`, `PUT /users/:userId/roles` (body: `[{ roleId, locationIds: [], departmentIds: [] }]`), `PUT /users/:userId/permissions` (body: `[{ permission, scope, locationIds: [], departmentIds: [] }]`), and `PATCH /users/:userId/owner { isOwner }` (owner only). These were `/memberships/:id` until the API was changed to speak only in user ids. `/auth/me` returns `{ isOwner, roles:[{id,key,name,locationIds,departmentIds}], extraPermissions:[...], permissions (effective, merged):[{key, scope, locationIds?, departmentIds?}] }`.
+`GET /permissions` (each entry has `key`, `kind` and allowed `scopes`), CRUD `/roles`, `PATCH /roles/:id/permissions`, `PATCH /users/:userId/roles` (body: `[{ roleId, locationIds: [], departmentIds: [] }]`), `PATCH /users/:userId/permissions` (body: `[{ key, scope?, locationIds: [], departmentIds: [] }]`; scope defaults by kind: self → OWN, company → COMPANY, employee → ASSIGNED), and `PATCH /users/:userId/owner { isOwner }` (owner only). These were `/memberships/:id` until the API was changed to speak only in user ids. `/auth/me` returns `{ isOwner, roles:[{id,key,name,locationIds,departmentIds}], extraPermissions:[...], permissions (effective, merged):[{key, scope, locationIds?, departmentIds?}] }`.
 
 ## 3. Default roles
 

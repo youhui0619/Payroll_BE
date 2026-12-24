@@ -8,7 +8,6 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
-  Put,
   Query,
   Req,
 } from '@nestjs/common';
@@ -62,7 +61,7 @@ export class RolesController {
     return this.service.update(r.membership, r.actor, id, d);
   }
 
-  @Put('roles/:id/permissions')
+  @Patch('roles/:id/permissions')
   @Permission('role.manage')
   setPermissions(
     @Req() r: TenantRequest,

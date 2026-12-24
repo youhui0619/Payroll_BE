@@ -15,7 +15,7 @@ import {
   IsUUID,
   ValidateNested,
 } from 'class-validator';
-import { PERMISSION_KEYS, PermissionKey } from './permissions';
+import { defaultScope, PERMISSION_KEYS, PermissionKey } from './permissions';
 
 /** Branches (work locations) and departments an ASSIGNED grant is limited to. None means all. */
 export class CoverageDto {
@@ -44,13 +44,21 @@ export class CoverageDto {
 }
 
 export class GrantDto {
-  @ApiProperty({ enum: PERMISSION_KEYS })
+  @ApiProperty({
+    enum: PERMISSION_KEYS,
+    description: 'Permission key, as `key` in GET /permissions.',
+  })
   @IsIn(PERMISSION_KEYS)
-  permission: PermissionKey;
+  key: PermissionKey;
 
-  @ApiProperty({ enum: PermissionScope })
+  @ApiPropertyOptional({
+    enum: PermissionScope,
+    description:
+      'Optional. Defaults to OWN for self-service keys, COMPANY for company-only keys and ASSIGNED for the rest.',
+  })
+  @IsOptional()
   @IsEnum(PermissionScope)
-  scope: PermissionScope;
+  scope?: PermissionScope;
 }
 
 export class RoleAssignmentDto extends CoverageDto {
@@ -63,6 +71,13 @@ export class MemberPermissionDto extends IntersectionType(
   GrantDto,
   CoverageDto,
 ) {}
+
+/** A grant as the services use it: `key` becomes `permission`, scope filled in. */
+export function toGrant<T extends GrantDto>({ key, scope, ...rest }: T) {
+  return { ...rest, permission: key, scope: scope ?? defaultScope(key) };
+}
+
+export type MemberGrant = ReturnType<typeof toGrant<MemberPermissionDto>>;
 
 export class SetMemberRolesDto {
   @ApiProperty({ type: [RoleAssignmentDto] })

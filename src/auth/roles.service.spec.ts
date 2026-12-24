@@ -1,6 +1,7 @@
 import { Membership } from '@prisma/client';
 import { Actor } from './access';
 import { roleKey, RolesService } from './roles.service';
+import { allowedScopes, defaultScope, PERMISSION_KEYS } from './permissions';
 
 const me = { userId: 'me', companyId: 'company' } as Membership;
 
@@ -68,6 +69,45 @@ describe('roles administration', () => {
     expect(roleKey('2nd Approver')).toBe('role_2nd_approver');
   });
 
+  it('defaults every permission to a scope it allows', () => {
+    for (const key of PERMISSION_KEYS)
+      expect(allowedScopes(key)).toContain(defaultScope(key));
+  });
+
+  it('saves keys without a scope at their default scope', async () => {
+    const db = database();
+    await new RolesService(db).create(me, owner, {
+      name: 'Branch HR',
+      permissions: [
+        { key: 'leave.approve' },
+        { key: 'leave.apply' },
+        { key: 'payroll.view' },
+        { key: 'claim.view', scope: 'DIRECT_REPORTS' },
+      ],
+    });
+    expect(
+      db.role.create.mock.calls[0][0].data.permissions.createMany.data,
+    ).toEqual([
+      { permission: 'leave.approve', scope: 'ASSIGNED' },
+      { permission: 'leave.apply', scope: 'OWN' },
+      { permission: 'payroll.view', scope: 'COMPANY' },
+      { permission: 'claim.view', scope: 'DIRECT_REPORTS' },
+    ]);
+  });
+
+  it('shows role permissions with key, not permission', async () => {
+    const db = database();
+    db.role.findFirst.mockResolvedValue(
+      row({
+        permissions: [{ permission: 'leave.approve', scope: 'ASSIGNED' }],
+      }),
+    );
+    const result = await new RolesService(db).get(me, 'role');
+    expect(result.data.permissions).toEqual([
+      { key: 'leave.approve', scope: 'ASSIGNED' },
+    ]);
+  });
+
   it('lists every catalog permission with its allowed scopes', () => {
     const catalog = new RolesService(database()).catalog().data;
     expect(catalog.find((p) => p.key === 'claim.approve')?.scopes).toContain(
@@ -85,7 +125,7 @@ describe('roles administration', () => {
     const db = database();
     await new RolesService(db).create(me, roleManager, {
       name: 'Claim Approver',
-      permissions: [{ permission: 'claim.approve', scope: 'ASSIGNED' }],
+      permissions: [{ key: 'claim.approve', scope: 'ASSIGNED' }],
     });
     expect(db.role.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -106,7 +146,7 @@ describe('roles administration', () => {
     await expect(
       new RolesService(db).create(me, roleManager, {
         name: 'Payroll',
-        permissions: [{ permission: 'payroll.run.pay', scope: 'COMPANY' }],
+        permissions: [{ key: 'payroll.run.pay', scope: 'COMPANY' }],
       }),
     ).rejects.toMatchObject({ response: { code: 'PERMISSION_NOT_GRANTABLE' } });
     expect(db.role.create).not.toHaveBeenCalled();
@@ -119,8 +159,8 @@ describe('roles administration', () => {
       service.create(me, owner, {
         name: 'X',
         permissions: [
-          { permission: 'claim.view', scope: 'OWN' },
-          { permission: 'claim.view', scope: 'COMPANY' },
+          { key: 'claim.view', scope: 'OWN' },
+          { key: 'claim.view', scope: 'COMPANY' },
         ],
       }),
     ).rejects.toMatchObject({ response: { code: 'DUPLICATE_PERMISSION' } });
@@ -141,7 +181,7 @@ describe('roles administration', () => {
       }),
     );
     await new RolesService(db).setPermissions(me, roleManager, 'role', {
-      permissions: [{ permission: 'claim.approve', scope: 'COMPANY' }],
+      permissions: [{ key: 'claim.approve', scope: 'COMPANY' }],
     });
     expect(db.rolePermission.createMany).toHaveBeenCalledWith({
       data: [{ permission: 'claim.approve', scope: 'COMPANY', roleId: 'role' }],

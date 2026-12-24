@@ -332,6 +332,24 @@ export function allowedScopes(
   }
 }
 
+/**
+ * Scope used when a grant names no scope (server-side only, not
+ * returned by the API):
+ * OWN for self-service, COMPANY for company-wide keys, and ASSIGNED
+ * for the rest, which covers everyone unless the role assignment picks
+ * branches or departments.
+ */
+export function defaultScope(permission: PermissionKey): PermissionScope {
+  switch (definitions[permission].kind) {
+    case 'employee':
+      return 'ASSIGNED';
+    case 'self':
+      return 'OWN';
+    case 'company':
+      return 'COMPANY';
+  }
+}
+
 /** Whether a grant of this permission may use the scope. */
 export function scopeAllowed(
   permission: PermissionKey,

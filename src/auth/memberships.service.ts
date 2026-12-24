@@ -21,8 +21,9 @@ import {
 import { membershipSelection, membershipView } from './memberships.selection';
 import { Actor } from './access';
 import {
-  MemberPermissionDto,
+  MemberGrant,
   RoleAssignmentDto,
+  toGrant,
   SetMemberPermissionsDto,
   SetMemberRolesDto,
 } from './access.dto';
@@ -140,7 +141,7 @@ export class MembershipsService {
           actor,
           membership.id,
           [],
-          d.permissions,
+          d.permissions.map(toGrant),
         );
       await audit(tx, m, 'MEMBERSHIP_CREATED', membership.id);
       return {
@@ -205,6 +206,7 @@ export class MembershipsService {
     id: string,
     d: SetMemberPermissionsDto,
   ) {
+    const next = d.permissions.map(toGrant);
     return this.db.$transaction(async (tx) => {
       const row = await this.findForAccessChange(tx, m, actor, id);
       await this.writePermissions(
@@ -218,11 +220,11 @@ export class MembershipsService {
           locationIds: grant.locations.map((l) => l.locationId),
           departmentIds: grant.departments.map((dep) => dep.departmentId),
         })),
-        d.permissions,
+        next,
       );
       await audit(tx, m, 'MEMBERSHIP_PERMISSIONS_UPDATED', id, {
         before: row.extraPermissions.map((g) => `${g.permission}@${g.scope}`),
-        after: d.permissions.map((g) => `${g.permission}@${g.scope}`),
+        after: next.map((g) => `${g.permission}@${g.scope}`),
       });
       return { data: membershipView(await this.find(tx, m, id)) };
     }, serializable);
@@ -366,7 +368,7 @@ export class MembershipsService {
       locationIds: string[];
       departmentIds: string[];
     }[],
-    next: MemberPermissionDto[],
+    next: MemberGrant[],
   ) {
     const keys = next.map((g) => g.permission);
     if (new Set(keys).size !== keys.length)

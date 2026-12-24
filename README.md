@@ -197,8 +197,9 @@ Endpoints declare what they need:
 Management APIs:
 
 - `GET /api/v1/permissions`: the permission catalog with each permission's allowed scopes.
-- `GET|POST /api/v1/roles`, `GET|PATCH|DELETE /api/v1/roles/:id`, `PUT /api/v1/roles/:id/permissions` (`role.manage`). A role still assigned cannot be deleted; deactivate it instead.
-- `PUT /api/v1/users/:userId/roles` with `[{ roleId, locationIds, departmentIds }]` and `PUT /api/v1/users/:userId/permissions` (`user.manage`). Nobody changes their own access, and only owners change an owner's.
+- `GET|POST /api/v1/roles`, `GET|PATCH|DELETE /api/v1/roles/:id`, `PATCH /api/v1/roles/:id/permissions` (`role.manage`). A role still assigned cannot be deleted; deactivate it instead.
+- `PATCH /api/v1/users/:userId/roles` with `[{ roleId, locationIds, departmentIds }]` and `PATCH /api/v1/users/:userId/permissions` (`user.manage`). These PATCH endpoints replace the whole list they are given. The API has no PUT routes.
+- Grants are written as `{ key, scope? }`, the same `key` as in `GET /api/v1/permissions`. Without `scope`, the server uses a default by the permission's `kind`: `OWN` for `self` keys, `COMPANY` for `company` keys, `ASSIGNED` for `employee` keys. Responses show grants with `key` too. Nobody changes their own access, and only owners change an owner's.
 - `PATCH /api/v1/users/:userId/owner` `{ isOwner }`: owners only; at least one active owner remains.
 - The API speaks in **user ids** only. `/users` and `/users/:userId` return `id` = the user id; the company membership that holds a user's access (`company_memberships`) stays internal, and `/auth/login`, `/auth/me` and the employee detail (`user: { id, email, fullName, active, isOwner }`) expose no membership id.
 - Non-owners can only grant permissions they hold, and company-wide unless the grant is `OWN`. They cannot issue a password reset for a member with more access than themselves.
@@ -234,11 +235,11 @@ The backend decides access; the frontend only uses permissions to choose what to
       "active": true, "locationIds": ["<branch A>"], "departmentIds": [] }
   ],
   "extraPermissions": [
-    { "permission": "claim.approve", "scope": "ASSIGNED", "locationIds": ["<branch A>"], "departmentIds": [] }
+    { "key": "claim.approve", "scope": "ASSIGNED", "locationIds": ["<branch A>"], "departmentIds": [] }
   ],
   "permissions": [
-    { "permission": "leave.approve", "scope": "ASSIGNED", "locationIds": ["<branch A>"], "departmentIds": [] },
-    { "permission": "leave.apply", "scope": "OWN", "locationIds": [], "departmentIds": [] }
+    { "key": "leave.approve", "scope": "ASSIGNED", "locationIds": ["<branch A>"], "departmentIds": [] },
+    { "key": "leave.apply", "scope": "OWN", "locationIds": [], "departmentIds": [] }
   ]
 }
 ```
@@ -253,7 +254,7 @@ The backend decides access; the frontend only uses permissions to choose what to
 
 ```ts
 const can = (me: Me, key: string) =>
-  me.isOwner || me.permissions.some((p) => p.permission === key);
+  me.isOwner || me.permissions.some((p) => p.key === key);
 
 const canAny = (me: Me, ...keys: string[]) => keys.some((key) => can(me, key));
 ```
@@ -300,7 +301,7 @@ Scope decides **which employees** the user covers, and the API already filters l
 
 1. `GET /api/v1/permissions` and group by `module`. Show each key's `label`.
 2. Offer only the scopes in that key's `scopes`. Keys with `kind: "self"` only allow `OWN`; `kind: "company"` only `COMPANY`.
-3. Save with `POST /api/v1/roles` `{ name, description?, defaultForNewUsers?, permissions: [{ permission, scope }] }`, or `PUT /api/v1/roles/:id/permissions` `{ permissions: [...] }` (replaces the whole list).
+3. Save with `POST /api/v1/roles` `{ name, description?, defaultForNewUsers?, permissions: [{ key, scope? }] }`, or `PATCH /api/v1/roles/:id/permissions` `{ permissions: [...] }` (replaces the whole list). `key` is the catalog `key`. Leave out `scope` to use the default for the key's `kind` (`self` → `OWN`, `company` → `COMPANY`, `employee` → `ASSIGNED`), so a simple editor can send ticked keys only: `{ "permissions": [{ "key": "leave.approve" }, { "key": "claim.approve" }] }`.
 4. Edit name, description, active and default with `PATCH /api/v1/roles/:id`. Delete with `DELETE /api/v1/roles/:id`; a role still given to users returns 409 `ROLE_IN_USE`, so deactivate it instead.
 
 Scope meanings for labels:
@@ -317,8 +318,8 @@ Scope meanings for labels:
 
 All user endpoints take the **user id** (`GET /api/v1/users` returns it as `id`).
 
-- **Roles:** `PUT /api/v1/users/:userId/roles` `{ "roles": [{ "roleId": "…", "locationIds": ["…"], "departmentIds": ["…"] }] }` replaces all of the user's roles. Branches and departments only affect the role's `ASSIGNED` permissions. Leave both empty for all branches. When both are set, an employee must match both. Offer a branch picker (`GET /api/v1/work-locations`) and a department picker (`GET /api/v1/departments`) for each role row; `user.view` and `user.manage` can read both.
-- **Extra permissions:** `PUT /api/v1/users/:userId/permissions` `{ "permissions": [{ "permission": "claim.approve", "scope": "ASSIGNED", "locationIds": ["…"], "departmentIds": [] }] }`. Branches and departments are only allowed with `ASSIGNED`. Send `[]` to remove all extras.
+- **Roles:** `PATCH /api/v1/users/:userId/roles` `{ "roles": [{ "roleId": "…", "locationIds": ["…"], "departmentIds": ["…"] }] }` replaces all of the user's roles. Branches and departments only affect the role's `ASSIGNED` permissions. Leave both empty for all branches. When both are set, an employee must match both. Offer a branch picker (`GET /api/v1/work-locations`) and a department picker (`GET /api/v1/departments`) for each role row; `user.view` and `user.manage` can read both.
+- **Extra permissions:** `PATCH /api/v1/users/:userId/permissions` `{ "permissions": [{ "key": "claim.approve", "locationIds": ["…"], "departmentIds": [] }] }` (scope defaults as for roles; `claim.approve` defaults to `ASSIGNED`). Branches and departments are only allowed with `ASSIGNED`. Send `[]` to remove all extras.
 - **Owner:** `PATCH /api/v1/users/:userId/owner` `{ "isOwner": true }`. Owners only.
 - **New logins** from `POST /api/v1/employees/:id/account` or an accepted invitation get the roles marked `defaultForNewUsers` (the starter `employee` role), so they can use self-service straight away.
 

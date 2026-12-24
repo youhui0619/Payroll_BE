@@ -6,7 +6,6 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
-  Put,
   Query,
   Req,
 } from '@nestjs/common';
@@ -69,7 +68,7 @@ export class MembershipsController {
   }
 
   /** Replaces the user's roles, each optionally limited to branches/departments. */
-  @Put(':userId/roles') async setRoles(
+  @Patch(':userId/roles') async setRoles(
     @Req() r: TenantRequest,
     @Param('userId', ParseUUIDPipe) userId: string,
     @Body() d: SetMemberRolesDto,
@@ -83,7 +82,7 @@ export class MembershipsController {
   }
 
   /** Replaces the user's extra permissions (on top of their roles). */
-  @Put(':userId/permissions') async setPermissions(
+  @Patch(':userId/permissions') async setPermissions(
     @Req() r: TenantRequest,
     @Param('userId', ParseUUIDPipe) userId: string,
     @Body() d: SetMemberPermissionsDto,

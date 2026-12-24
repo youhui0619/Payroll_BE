@@ -69,15 +69,23 @@ export type AccessSummary = {
     locationIds: string[];
     departmentIds: string[];
   }[];
-  extraPermissions: {
-    permission: string;
-    scope: PermissionScope;
-    locationIds: string[];
-    departmentIds: string[];
-  }[];
+  extraPermissions: GrantView[];
   /** Effective grants from active roles and extra permissions. */
-  permissions: Grant[];
+  permissions: GrantView[];
 };
+
+/** A grant as the API shows it: the permission key is `key`. */
+export type GrantView = {
+  key: string;
+  scope: PermissionScope;
+  locationIds: readonly string[];
+  departmentIds: readonly string[];
+};
+
+const grantView = ({ permission, ...grant }: Grant): GrantView => ({
+  key: permission,
+  ...grant,
+});
 
 /** Effective grants from active roles and extra permissions. */
 export function grantsOf(row: AccessRow): Grant[] {
@@ -107,11 +115,11 @@ export function summarize(row: AccessRow): AccessSummary {
       ...unit(assignment),
     })),
     extraPermissions: row.extraPermissions.map((grant) => ({
-      permission: grant.permission,
+      key: grant.permission,
       scope: grant.scope,
       ...unit(grant),
     })),
-    permissions: grantsOf(row),
+    permissions: grantsOf(row).map(grantView),
   };
 }
 

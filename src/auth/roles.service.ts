@@ -6,6 +6,7 @@ import { paginated } from '../common/page.dto';
 import { Actor } from './access';
 import { assertGrantable } from './grants';
 import { allowedScopes, PERMISSION_KEYS, PERMISSIONS } from './permissions';
+import { toGrant } from './access.dto';
 import {
   CreateRoleDto,
   RolePermissionsDto,
@@ -31,8 +32,12 @@ const roleSelect = {
 
 type RoleRow = Prisma.RoleGetPayload<{ select: typeof roleSelect }>;
 
-const view = ({ _count, ...role }: RoleRow) => ({
+const view = ({ _count, permissions, ...role }: RoleRow) => ({
   ...role,
+  permissions: permissions.map(({ permission, scope }) => ({
+    key: permission,
+    scope,
+  })),
   memberCount: _count.assignments,
 });
 
@@ -107,7 +112,7 @@ export class RolesService {
   }
 
   async create(m: Membership, actor: Actor, d: CreateRoleDto) {
-    const permissions = this.uniquePermissions(d.permissions);
+    const permissions = this.uniquePermissions(d.permissions.map(toGrant));
     assertGrantable(actor, permissions);
     const key = d.key ?? roleKey(d.name);
     return this.db.$transaction(async (tx) => {
@@ -177,7 +182,7 @@ export class RolesService {
     id: string,
     d: RolePermissionsDto,
   ) {
-    const permissions = this.uniquePermissions(d.permissions);
+    const permissions = this.uniquePermissions(d.permissions.map(toGrant));
     return this.db.$transaction(
       async (tx) => {
         const current = await this.find(tx, m, id);

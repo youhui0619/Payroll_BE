@@ -109,6 +109,31 @@ describe('member access administration', () => {
       ).rejects.toBeInstanceOf(NotFoundException);
     });
 
+    it('shows permissions with key, not permission', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(
+        target({
+          extraPermissions: [
+            {
+              permission: 'claim.approve',
+              scope: 'ASSIGNED',
+              locations: [{ locationId: 'a' }],
+              departments: [],
+            },
+          ],
+        }),
+      );
+      const { data } = await new MembershipsService(db).get(me, 'member');
+      const expected = {
+        key: 'claim.approve',
+        scope: 'ASSIGNED',
+        locationIds: ['a'],
+        departmentIds: [],
+      };
+      expect(data.extraPermissions).toEqual([expected]);
+      expect(data.permissions).toEqual([expected]);
+    });
+
     it('shows the user id as id and hides the membership id', async () => {
       const db = database();
       db.membership.findFirst.mockResolvedValue(target());
@@ -317,9 +342,7 @@ describe('member access administration', () => {
       const db = database();
       db.membership.findFirst.mockResolvedValue(target());
       await new MembershipsService(db).setPermissions(me, hrActor, 'member', {
-        permissions: [
-          { permission: 'leave.approve', scope: 'HEADED_DEPARTMENTS' },
-        ],
+        permissions: [{ key: 'leave.approve', scope: 'HEADED_DEPARTMENTS' }],
       });
       expect(db.membershipPermission.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
@@ -329,12 +352,30 @@ describe('member access administration', () => {
       });
     });
 
+    it('defaults an extra permission to ASSIGNED so branches can be picked', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      db.workLocation.count.mockResolvedValue(1);
+      await new MembershipsService(db).setPermissions(
+        me,
+        ownerActor,
+        'member',
+        { permissions: [{ key: 'claim.approve', locationIds: ['a'] }] },
+      );
+      expect(db.membershipPermission.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          permission: 'claim.approve',
+          scope: 'ASSIGNED',
+        }),
+      });
+    });
+
     it('refuses a scope the permission does not allow', async () => {
       const db = database();
       db.membership.findFirst.mockResolvedValue(target());
       await expect(
         new MembershipsService(db).setPermissions(me, ownerActor, 'member', {
-          permissions: [{ permission: 'payroll.run.pay', scope: 'OWN' }],
+          permissions: [{ key: 'payroll.run.pay', scope: 'OWN' }],
         }),
       ).rejects.toMatchObject({ response: { code: 'INVALID_SCOPE' } });
     });
@@ -347,7 +388,7 @@ describe('member access administration', () => {
         new MembershipsService(db).setPermissions(me, ownerActor, 'member', {
           permissions: [
             {
-              permission: 'claim.approve',
+              key: 'claim.approve',
               scope: 'COMPANY',
               locationIds: ['a'],
             },
@@ -361,7 +402,7 @@ describe('member access administration', () => {
       db.membership.findFirst.mockResolvedValue(target());
       await expect(
         new MembershipsService(db).setPermissions(me, hrActor, 'member', {
-          permissions: [{ permission: 'payroll.run.pay', scope: 'COMPANY' }],
+          permissions: [{ key: 'payroll.run.pay', scope: 'COMPANY' }],
         }),
       ).rejects.toMatchObject({
         response: { code: 'PERMISSION_NOT_GRANTABLE' },
