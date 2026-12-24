@@ -207,6 +207,66 @@ describe('roles administration', () => {
     expect(db.role.update).toHaveBeenCalledTimes(1);
   });
 
+  it('switches a role between active and inactive', async () => {
+    const db = database();
+    db.role.findFirst.mockResolvedValue(row({ active: true }));
+    db.role.update.mockResolvedValue(row({ active: false }));
+    const off = await new RolesService(db).toggleActive(me, owner, 'role');
+    expect(db.role.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'role' },
+        data: { active: false },
+      }),
+    );
+    expect(off.data.active).toBe(false);
+    expect(db.auditEvent.create.mock.calls[0][0].data.action).toBe(
+      'ROLE_DEACTIVATED',
+    );
+
+    db.role.findFirst.mockResolvedValue(row({ active: false }));
+    db.role.update.mockResolvedValue(row({ active: true }));
+    await new RolesService(db).toggleActive(me, owner, 'role');
+    expect(db.role.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: { active: true } }),
+    );
+  });
+
+  it('checks the permissions when the toggle reactivates a role', async () => {
+    const db = database();
+    db.role.findFirst.mockResolvedValue(
+      row({
+        active: false,
+        permissions: [{ permission: 'payroll.run.pay', scope: 'COMPANY' }],
+      }),
+    );
+    await expect(
+      new RolesService(db).toggleActive(me, roleManager, 'role'),
+    ).rejects.toMatchObject({ response: { code: 'PERMISSION_NOT_GRANTABLE' } });
+    expect(db.role.update).not.toHaveBeenCalled();
+  });
+
+  it('counts active and inactive roles ignoring the active filter', async () => {
+    const db = database();
+    db.role.findMany = jest.fn().mockResolvedValue([]);
+    db.role.count = jest.fn(async ({ where }: any) =>
+      where.active === true ? 3 : where.active === false ? 1 : 0,
+    );
+    db.$transaction = jest.fn((input: any) =>
+      Array.isArray(input) ? Promise.all(input) : input(db),
+    );
+    const result = await new RolesService(db).list(me, {
+      page: 1,
+      pageSize: 20,
+      active: true,
+    } as never);
+    expect(result.meta.total).toBe(3);
+    expect(result.meta.summary?.statusCounts).toEqual({
+      ACTIVE: 3,
+      INACTIVE: 1,
+      ALL: 4,
+    });
+  });
+
   it('refuses to delete a role that is still assigned', async () => {
     const db = database();
     db.role.findFirst.mockResolvedValue(row({ _count: { assignments: 2 } }));

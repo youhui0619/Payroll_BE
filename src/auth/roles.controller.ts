@@ -61,6 +61,13 @@ export class RolesController {
     return this.service.update(r.membership, r.actor, id, d);
   }
 
+  /** Switches the role between active and inactive. */
+  @Post('roles/:id/deactivate')
+  @Permission('role.manage')
+  deactivate(@Req() r: TenantRequest, @Param('id', ParseUUIDPipe) id: string) {
+    return this.service.toggleActive(r.membership, r.actor, id);
+  }
+
   @Patch('roles/:id/permissions')
   @Permission('role.manage')
   setPermissions(

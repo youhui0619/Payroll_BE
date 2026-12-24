@@ -8,6 +8,10 @@ import { assertGrantable } from './grants';
 import { allowedScopes, PERMISSION_KEYS, PERMISSIONS } from './permissions';
 import { toGrant } from './access.dto';
 import {
+  ACTIVE_STATUS_VALUES,
+  makeStatusCounts,
+} from '../common/status-summary';
+import {
   CreateRoleDto,
   RolePermissionsDto,
   RoleQueryDto,
@@ -77,9 +81,8 @@ export class RolesService {
 
   async list(m: Membership, q: RoleQueryDto) {
     const search = q.search?.trim();
-    const where: Prisma.RoleWhereInput = {
+    const baseWhere: Prisma.RoleWhereInput = {
       companyId: m.companyId,
-      ...(q.active !== undefined ? { active: q.active } : {}),
       ...(search
         ? {
             OR: [
@@ -88,6 +91,10 @@ export class RolesService {
             ],
           }
         : {}),
+    };
+    const where: Prisma.RoleWhereInput = {
+      ...baseWhere,
+      ...(q.active !== undefined ? { active: q.active } : {}),
     };
     const [rows, total] = await this.db.$transaction([
       this.db.role.findMany({
@@ -99,7 +106,18 @@ export class RolesService {
       }),
       this.db.role.count({ where }),
     ]);
-    return paginated(rows.map(view), total, q);
+    const statusCountValues = await Promise.all(
+      ACTIVE_STATUS_VALUES.map((status) =>
+        this.db.role.count({
+          where: { ...baseWhere, active: status === 'ACTIVE' },
+        }),
+      ),
+    );
+    return paginated(rows.map(view), total, q, {
+      summary: {
+        statusCounts: makeStatusCounts(ACTIVE_STATUS_VALUES, statusCountValues),
+      },
+    });
   }
 
   async get(m: Membership, id: string) {
@@ -167,6 +185,27 @@ export class RolesService {
           (key) => d[key as keyof UpdateRoleDto] !== undefined,
         ),
       });
+      return { data: view(row) };
+    });
+  }
+
+  /**
+   * Switches the role between active and inactive, like the other modules'
+   * deactivate endpoints. An inactive role grants nothing but stays assigned.
+   * Reactivating hands its permissions out again, so the actor must be able
+   * to grant them.
+   */
+  async toggleActive(m: Membership, actor: Actor, id: string) {
+    return this.db.$transaction(async (tx) => {
+      const current = await this.find(tx, m, id);
+      const active = !current.active;
+      if (active) assertGrantable(actor, current.permissions);
+      const row = await tx.role.update({
+        where: { id },
+        data: { active },
+        select: roleSelect,
+      });
+      await audit(tx, m, active ? 'ROLE_ACTIVATED' : 'ROLE_DEACTIVATED', id);
       return { data: view(row) };
     });
   }

@@ -197,7 +197,7 @@ Endpoints declare what they need:
 Management APIs:
 
 - `GET /api/v1/permissions`: the permission catalog with each permission's allowed scopes.
-- `GET|POST /api/v1/roles`, `GET|PATCH|DELETE /api/v1/roles/:id`, `PATCH /api/v1/roles/:id/permissions` (`role.manage`). A role still assigned cannot be deleted; deactivate it instead.
+- `GET|POST /api/v1/roles`, `GET|PATCH|DELETE /api/v1/roles/:id`, `PATCH /api/v1/roles/:id/permissions` (`role.manage`). A role still assigned cannot be deleted; deactivate it instead. `POST /api/v1/roles/:id/deactivate` switches a role between active and inactive, like the other modules' deactivate endpoints; an inactive role grants nothing but stays assigned, and reactivating needs the right to grant its permissions. `GET /api/v1/roles?active=true|false` filters, and `meta.summary.statusCounts` gives `ACTIVE`, `INACTIVE` and `ALL`.
 - `PATCH /api/v1/users/:userId/roles` with `[{ roleId, locationIds, departmentIds }]` and `PATCH /api/v1/users/:userId/permissions` (`user.manage`). These PATCH endpoints replace the whole list they are given. The API has no PUT routes.
 - Grants are written as `{ key, scope? }`, the same `key` as in `GET /api/v1/permissions`. Without `scope`, the server uses a default by the permission's `kind`: `OWN` for `self` keys, `COMPANY` for `company` keys, `ASSIGNED` for `employee` keys. Responses show grants with `key` too. Nobody changes their own access, and only owners change an owner's.
 - `PATCH /api/v1/users/:userId/owner` `{ isOwner }`: owners only; at least one active owner remains.
@@ -302,7 +302,7 @@ Scope decides **which employees** the user covers, and the API already filters l
 1. `GET /api/v1/permissions` and group by `module`. Show each key's `label`.
 2. Offer only the scopes in that key's `scopes`. Keys with `kind: "self"` only allow `OWN`; `kind: "company"` only `COMPANY`.
 3. Save with `POST /api/v1/roles` `{ name, description?, defaultForNewUsers?, permissions: [{ key, scope? }] }`, or `PATCH /api/v1/roles/:id/permissions` `{ permissions: [...] }` (replaces the whole list). `key` is the catalog `key`. Leave out `scope` to use the default for the key's `kind` (`self` → `OWN`, `company` → `COMPANY`, `employee` → `ASSIGNED`), so a simple editor can send ticked keys only: `{ "permissions": [{ "key": "leave.approve" }, { "key": "claim.approve" }] }`.
-4. Edit name, description, active and default with `PATCH /api/v1/roles/:id`. Delete with `DELETE /api/v1/roles/:id`; a role still given to users returns 409 `ROLE_IN_USE`, so deactivate it instead.
+4. Edit name, description and default with `PATCH /api/v1/roles/:id`. Switch active/inactive with `POST /api/v1/roles/:id/deactivate` (same as departments, positions and other settings). Filter the list with `?active=` and show tab counts from `meta.summary.statusCounts`. Delete with `DELETE /api/v1/roles/:id`; a role still given to users returns 409 `ROLE_IN_USE`, so deactivate it instead.
 
 Scope meanings for labels:
 
