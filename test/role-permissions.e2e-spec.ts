@@ -196,6 +196,39 @@ describe('role permissions over HTTP', () => {
     ]);
   });
 
+  it('updates name and permissions together on PATCH /roles/:id', async () => {
+    const role = await request(app.getHttpServer())
+      .get(rolePath)
+      .set('Authorization', 'Bearer ' + token)
+      .expect(200);
+    const response = await request(app.getHttpServer())
+      .patch(rolePath)
+      .set('Authorization', 'Bearer ' + token)
+      .send({
+        name: 'Branch HR',
+        description: 'HR for selected branches',
+        // A role's own entries, sent back unchanged, plus a new key.
+        permissions: [...role.body.data.permissions, { key: 'leave.approve' }],
+      })
+      .expect(200);
+    expect(saved).toEqual([
+      { permission: 'payroll.run.pay', scope: 'COMPANY' },
+      { permission: 'leave.approve', scope: 'ASSIGNED' },
+    ]);
+    expect(response.body.data.permissions).toHaveLength(2);
+  });
+
+  it('keeps permissions when PATCH /roles/:id leaves them out', async () => {
+    await request(app.getHttpServer())
+      .patch(rolePath)
+      .set('Authorization', 'Bearer ' + token)
+      .send({ name: 'Renamed' })
+      .expect(200);
+    expect(saved).toEqual([
+      { permission: 'payroll.run.pay', scope: 'COMPANY' },
+    ]);
+  });
+
   it('refuses a member without role.manage', async () => {
     owner = false;
     await patchPermissions({ permissions: [{ key: 'leave.approve' }] }).expect(

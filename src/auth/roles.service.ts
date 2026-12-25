@@ -152,33 +152,63 @@ export class RolesService {
     });
   }
 
+  /**
+   * Updates the role's details and, when `permissions` is sent, replaces its
+   * permission list in the same transaction, so a refused permission leaves
+   * the whole role unchanged.
+   */
   async update(m: Membership, actor: Actor, id: string, d: UpdateRoleDto) {
-    return this.db.$transaction(async (tx) => {
-      const current = await this.find(tx, m, id);
-      // Reactivating a role, or giving it to every new login, hands out its
-      // permissions, so the actor must be able to grant them.
-      if (
-        (d.active && !current.active) ||
-        (d.defaultForNewUsers && !current.defaultForNewUsers)
-      )
-        assertGrantable(actor, current.permissions);
-      const row = await tx.role.update({
-        where: { id },
-        data: {
-          name: d.name,
-          description: d.description,
-          defaultForNewUsers: d.defaultForNewUsers,
-          active: d.active,
-        },
-        select: roleSelect,
-      });
-      await audit(tx, m, 'ROLE_UPDATED', id, {
-        changes: Object.keys(d).filter(
-          (key) => d[key as keyof UpdateRoleDto] !== undefined,
-        ),
-      });
-      return { data: view(row) };
-    });
+    const permissions = d.permissions
+      ? this.uniquePermissions(d.permissions.map(toGrant))
+      : undefined;
+    return this.db.$transaction(
+      async (tx) => {
+        const current = await this.find(tx, m, id);
+        const before = new Set(current.permissions.map(grantKey));
+        // Reactivating a role, or giving it to every new login, hands out
+        // all its permissions, so the actor must be able to grant them.
+        // Otherwise only added or widened permissions are checked, so
+        // someone can still remove a permission they do not hold.
+        if (
+          (d.active && !current.active) ||
+          (d.defaultForNewUsers && !current.defaultForNewUsers)
+        )
+          assertGrantable(actor, permissions ?? current.permissions);
+        else if (permissions)
+          assertGrantable(
+            actor,
+            permissions.filter((grant) => !before.has(grantKey(grant))),
+          );
+        if (permissions) {
+          await tx.rolePermission.deleteMany({ where: { roleId: id } });
+          await tx.rolePermission.createMany({
+            data: permissions.map((grant) => ({ ...grant, roleId: id })),
+          });
+        }
+        const row = await tx.role.update({
+          where: { id },
+          data: {
+            name: d.name,
+            description: d.description,
+            defaultForNewUsers: d.defaultForNewUsers,
+            active: d.active,
+            ...(permissions && { updatedAt: new Date() }),
+          },
+          select: roleSelect,
+        });
+        await audit(tx, m, 'ROLE_UPDATED', id, {
+          changes: Object.keys(d).filter(
+            (key) => d[key as keyof UpdateRoleDto] !== undefined,
+          ),
+          ...(permissions && {
+            before: [...before],
+            after: permissions.map(grantKey),
+          }),
+        });
+        return { data: view(row) };
+      },
+      { isolationLevel: 'Serializable' },
+    );
   }
 
   /**

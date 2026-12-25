@@ -214,6 +214,71 @@ describe('roles administration', () => {
     expect(db.role.update).toHaveBeenCalledTimes(1);
   });
 
+  it('replaces permissions when an update sends them', async () => {
+    const db = database();
+    db.role.findFirst.mockResolvedValue(
+      row({
+        permissions: [{ permission: 'payroll.run.pay', scope: 'COMPANY' }],
+      }),
+    );
+    await new RolesService(db).update(me, roleManager, 'role', {
+      name: 'Approvers',
+      permissions: [{ key: 'claim.approve' }],
+    });
+    expect(db.rolePermission.deleteMany).toHaveBeenCalledWith({
+      where: { roleId: 'role' },
+    });
+    expect(db.rolePermission.createMany).toHaveBeenCalledWith({
+      data: [
+        { permission: 'claim.approve', scope: 'ASSIGNED', roleId: 'role' },
+      ],
+    });
+    expect(db.role.update.mock.calls[0][0].data.name).toBe('Approvers');
+    expect(db.auditEvent.create.mock.calls[0][0].data.metadata).toMatchObject({
+      before: ['payroll.run.pay@COMPANY'],
+      after: ['claim.approve@ASSIGNED'],
+    });
+  });
+
+  it('keeps permissions when an update leaves them out', async () => {
+    const db = database();
+    db.role.findFirst.mockResolvedValue(row());
+    await new RolesService(db).update(me, roleManager, 'role', {
+      name: 'Renamed',
+    });
+    expect(db.rolePermission.deleteMany).not.toHaveBeenCalled();
+    expect(db.rolePermission.createMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses the whole update when a sent permission cannot be granted', async () => {
+    const db = database();
+    db.role.findFirst.mockResolvedValue(row());
+    await expect(
+      new RolesService(db).update(me, roleManager, 'role', {
+        name: 'Renamed',
+        permissions: [{ key: 'payroll.run.pay' }],
+      }),
+    ).rejects.toMatchObject({ response: { code: 'PERMISSION_NOT_GRANTABLE' } });
+    expect(db.rolePermission.createMany).not.toHaveBeenCalled();
+    expect(db.role.update).not.toHaveBeenCalled();
+  });
+
+  it('checks the new list when an update also reactivates the role', async () => {
+    const db = database();
+    db.role.findFirst.mockResolvedValue(
+      row({
+        active: false,
+        permissions: [{ permission: 'payroll.run.pay', scope: 'COMPANY' }],
+      }),
+    );
+    // Dropping the ungrantable permission while reactivating is allowed.
+    await new RolesService(db).update(me, roleManager, 'role', {
+      active: true,
+      permissions: [{ key: 'claim.approve', scope: 'COMPANY' }],
+    });
+    expect(db.role.update).toHaveBeenCalledTimes(1);
+  });
+
   it('switches a role between active and inactive', async () => {
     const db = database();
     db.role.findFirst.mockResolvedValue(row({ active: true }));

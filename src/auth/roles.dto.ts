@@ -74,6 +74,18 @@ export class CreateRoleDto extends RolePermissionsDto {
 }
 
 export class UpdateRoleDto {
+  @ApiPropertyOptional({
+    type: [PermissionGrantDto],
+    description:
+      "Replaces the role's whole permission list when sent; leave it out to keep the current permissions. Same as PATCH /roles/:id/permissions.",
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => PermissionGrantDto)
+  permissions?: PermissionGrantDto[];
+
   @ApiPropertyOptional({ maxLength: 100 })
   @IsOptional()
   @Transform(trim)
