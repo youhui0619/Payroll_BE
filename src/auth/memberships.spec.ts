@@ -474,6 +474,98 @@ describe('member access administration', () => {
     });
   });
 
+  describe('one-call update', () => {
+    it('saves name, roles and extra permissions together', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      db.role.findMany.mockResolvedValue([
+        role('approver', [grant('claim.approve', 'DIRECT_REPORTS')]),
+      ]);
+      await new MembershipsService(db).update(me, hrActor, 'member', {
+        fullName: 'Mei',
+        roles: [{ roleId: 'approver' }],
+        permissions: [{ key: 'leave.approve' }],
+      });
+      expect(db.user.update).toHaveBeenCalledWith({
+        where: { id: 'other' },
+        data: { fullName: 'Mei' },
+      });
+      expect(db.membershipRole.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ roleId: 'approver' }),
+      });
+      expect(db.membershipPermission.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          permission: 'leave.approve',
+          scope: 'ASSIGNED',
+        }),
+      });
+    });
+
+    it('keeps roles and permissions when an update leaves them out', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      await new MembershipsService(db).update(me, hrActor, 'member', {
+        fullName: 'Mei',
+      });
+      expect(db.membershipRole.deleteMany).not.toHaveBeenCalled();
+      expect(db.membershipPermission.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('refuses the whole update when a permission cannot be granted', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      await expect(
+        new MembershipsService(db).update(me, hrActor, 'member', {
+          fullName: 'Mei',
+          permissions: [{ key: 'payroll.run.pay' }],
+        }),
+      ).rejects.toMatchObject({
+        response: { code: 'PERMISSION_NOT_GRANTABLE' },
+      });
+      expect(db.membershipPermission.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses changing your own roles through the update', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target({ userId: 'me' }));
+      await expect(
+        new MembershipsService(db).update(me, ownerActor, 'member', {
+          roles: [],
+        }),
+      ).rejects.toMatchObject({ response: { code: 'SELF_ACCESS_CHANGE' } });
+      // Your own name is still yours to change.
+      await new MembershipsService(db).update(me, ownerActor, 'member', {
+        fullName: 'Me',
+      });
+      expect(db.user.update).toHaveBeenCalled();
+    });
+
+    it('saves only roleId and branches from a role entry sent back unchanged', async () => {
+      const db = database();
+      db.membership.findFirst.mockResolvedValue(target());
+      db.role.findMany.mockResolvedValue([
+        role('approver', [grant('claim.approve', 'DIRECT_REPORTS')]),
+      ]);
+      await new MembershipsService(db).setRoles(me, hrActor, 'member', {
+        roles: [
+          {
+            assignmentId: 'assignment',
+            roleId: 'approver',
+            key: 'approver',
+            name: 'Approver',
+            active: true,
+            locationIds: [],
+            departmentIds: [],
+          },
+        ],
+      });
+      const data = db.membershipRole.create.mock.calls[0][0].data;
+      expect(data.roleId).toBe('approver');
+      expect(data).not.toHaveProperty('assignmentId');
+      expect(data).not.toHaveProperty('name');
+    });
+  });
+
   describe('owner', () => {
     it('lets only owners change owners', async () => {
       const db = database();

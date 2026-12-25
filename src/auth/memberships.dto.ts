@@ -101,6 +101,30 @@ export class UpdateMemberDto {
   @IsOptional()
   @IsBoolean()
   active?: boolean;
+
+  @ApiPropertyOptional({
+    type: [RoleAssignmentDto],
+    description:
+      "Replaces the user's roles when sent; leave it out to keep them. Same as PATCH /users/:userId/roles.",
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => RoleAssignmentDto)
+  roles?: RoleAssignmentDto[];
+
+  @ApiPropertyOptional({
+    type: [MemberPermissionDto],
+    description:
+      "Replaces the user's extra permissions when sent; leave it out to keep them. Same as PATCH /users/:userId/permissions.",
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => MemberPermissionDto)
+  permissions?: MemberPermissionDto[];
 }
 
 export class SetOwnerDto {

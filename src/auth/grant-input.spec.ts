@@ -1,5 +1,10 @@
 import { ArgumentMetadata, ValidationPipe } from '@nestjs/common';
-import { SetMemberPermissionsDto, toGrant } from './access.dto';
+import {
+  SetMemberPermissionsDto,
+  SetMemberRolesDto,
+  toGrant,
+} from './access.dto';
+import { UpdateMemberDto } from './memberships.dto';
 import { RolesService } from './roles.service';
 import { CreateRoleDto } from './roles.dto';
 
@@ -67,5 +72,40 @@ describe('grant input', () => {
       permission: 'leave.approve',
       scope: 'ASSIGNED',
     });
+  });
+  it('accepts a user role entry sent back unchanged', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const entry = {
+      assignmentId: id,
+      roleId: id,
+      key: 'hr',
+      name: 'HR',
+      active: true,
+      locationIds: [],
+      departmentIds: [],
+    };
+    await expect(
+      pipe.transform({ roles: [entry] }, body(SetMemberRolesDto)),
+    ).resolves.toBeDefined();
+    await expect(
+      pipe.transform(
+        { roles: [{ ...entry, extra: 1 }] },
+        body(SetMemberRolesDto),
+      ),
+    ).rejects.toBeDefined();
+  });
+
+  it('accepts roles and permissions in a user update', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    await expect(
+      pipe.transform(
+        {
+          fullName: 'Mei',
+          roles: [{ roleId: id }],
+          permissions: [{ key: 'claim.approve' }],
+        },
+        body(UpdateMemberDto),
+      ),
+    ).resolves.toBeDefined();
   });
 });

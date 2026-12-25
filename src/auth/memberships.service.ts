@@ -23,6 +23,7 @@ import { membershipSelection, membershipView } from './memberships.selection';
 import { Actor } from './access';
 import {
   MemberGrant,
+  MemberPermissionDto,
   RoleAssignmentDto,
   toGrant,
   SetMemberPermissionsDto,
@@ -153,10 +154,18 @@ export class MembershipsService {
     }, serializable);
   }
 
-  /** Name and active flag. Roles, extra permissions and owner use their own endpoints. */
+  /**
+   * Name and active flag, plus roles and extra permissions when sent, all in
+   * one transaction so a refused change leaves the user unchanged. Owner has
+   * its own endpoint.
+   */
   async update(m: Membership, actor: Actor, id: string, d: UpdateMemberDto) {
     return this.db.$transaction(async (tx) => {
-      const row = await this.find(tx, m, id);
+      const changesAccess =
+        d.roles !== undefined || d.permissions !== undefined;
+      const row = changesAccess
+        ? await this.findForAccessChange(tx, m, actor, id)
+        : await this.find(tx, m, id);
       if (row.isOwner && !actor.isOwner)
         throw new ForbiddenException('Only an owner can change an owner.');
       if (d.active === false && row.active) {
@@ -178,10 +187,14 @@ export class MembershipsService {
           where: { id },
           data: { active: d.active },
         });
-      await audit(tx, m, 'MEMBERSHIP_UPDATED', id, {
-        ...(d.active !== undefined ? { active: d.active } : {}),
-        ...(d.fullName !== undefined ? { fullName: true } : {}),
-      });
+      if (d.roles) await this.applyRoles(tx, m, actor, id, row, d.roles);
+      if (d.permissions)
+        await this.applyPermissions(tx, m, actor, id, row, d.permissions);
+      if (d.active !== undefined || d.fullName !== undefined)
+        await audit(tx, m, 'MEMBERSHIP_UPDATED', id, {
+          ...(d.active !== undefined ? { active: d.active } : {}),
+          ...(d.fullName !== undefined ? { fullName: true } : {}),
+        });
       return { data: membershipView(await this.find(tx, m, id)) };
     }, serializable);
   }
@@ -203,11 +216,7 @@ export class MembershipsService {
   ) {
     return this.db.$transaction(async (tx) => {
       const row = await this.findForAccessChange(tx, m, actor, id);
-      await this.writeRoles(tx, m, actor, id, row.roleAssignments, d.roles);
-      await audit(tx, m, 'MEMBERSHIP_ROLES_UPDATED', id, {
-        before: row.roleAssignments.map((a) => a.role.id),
-        after: d.roles.map((a) => a.roleId),
-      });
+      await this.applyRoles(tx, m, actor, id, row, d.roles);
       return { data: membershipView(await this.find(tx, m, id)) };
     }, serializable);
   }
@@ -218,28 +227,62 @@ export class MembershipsService {
     id: string,
     d: SetMemberPermissionsDto,
   ) {
-    const next = d.permissions.map(toGrant);
     return this.db.$transaction(async (tx) => {
       const row = await this.findForAccessChange(tx, m, actor, id);
-      await this.writePermissions(
-        tx,
-        m,
-        actor,
-        id,
-        row.extraPermissions.map((grant) => ({
-          permission: grant.permission,
-          scope: grant.scope,
-          locationIds: grant.locations.map((l) => l.locationId),
-          departmentIds: grant.departments.map((dep) => dep.departmentId),
-        })),
-        next,
-      );
-      await audit(tx, m, 'MEMBERSHIP_PERMISSIONS_UPDATED', id, {
-        before: row.extraPermissions.map((g) => `${g.permission}@${g.scope}`),
-        after: next.map((g) => `${g.permission}@${g.scope}`),
-      });
+      await this.applyPermissions(tx, m, actor, id, row, d.permissions);
       return { data: membershipView(await this.find(tx, m, id)) };
     }, serializable);
+  }
+
+  /** Replaces the user's roles and records it. The caller checked who may. */
+  private async applyRoles(
+    tx: Tx,
+    m: Membership,
+    actor: Actor,
+    id: string,
+    row: Target,
+    roles: RoleAssignmentDto[],
+  ) {
+    // Only these fields are saved; entries sent back from GET carry more.
+    const next = roles.map(({ roleId, locationIds, departmentIds }) => ({
+      roleId,
+      locationIds,
+      departmentIds,
+    }));
+    await this.writeRoles(tx, m, actor, id, row.roleAssignments, next);
+    await audit(tx, m, 'MEMBERSHIP_ROLES_UPDATED', id, {
+      before: row.roleAssignments.map((a) => a.role.id),
+      after: next.map((a) => a.roleId),
+    });
+  }
+
+  /** Replaces the user's extra permissions and records it. The caller checked who may. */
+  private async applyPermissions(
+    tx: Tx,
+    m: Membership,
+    actor: Actor,
+    id: string,
+    row: Target,
+    permissions: MemberPermissionDto[],
+  ) {
+    const next = permissions.map(toGrant);
+    await this.writePermissions(
+      tx,
+      m,
+      actor,
+      id,
+      row.extraPermissions.map((grant) => ({
+        permission: grant.permission,
+        scope: grant.scope,
+        locationIds: grant.locations.map((l) => l.locationId),
+        departmentIds: grant.departments.map((dep) => dep.departmentId),
+      })),
+      next,
+    );
+    await audit(tx, m, 'MEMBERSHIP_PERMISSIONS_UPDATED', id, {
+      before: row.extraPermissions.map((g) => `${g.permission}@${g.scope}`),
+      after: next.map((g) => `${g.permission}@${g.scope}`),
+    });
   }
 
   /** Grants or removes owner. Only owners may do this; at least one active owner remains. */

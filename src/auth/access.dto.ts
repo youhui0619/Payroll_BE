@@ -75,6 +75,14 @@ export class RoleAssignmentDto extends CoverageDto {
   @ApiProperty()
   @IsUUID()
   roleId: string;
+
+  // Fields of a `roles` entry from GET /users/:userId. Accepted so an entry
+  // can be sent back unchanged, then ignored: only roleId and the
+  // branches/departments are saved.
+  @ApiHideProperty() @Allow() assignmentId?: unknown;
+  @ApiHideProperty() @Allow() key?: unknown;
+  @ApiHideProperty() @Allow() name?: unknown;
+  @ApiHideProperty() @Allow() active?: unknown;
 }
 
 export class MemberPermissionDto extends IntersectionType(
