@@ -45,7 +45,7 @@ export class CoverageDto {
   departmentIds?: string[];
 }
 
-export class GrantDto {
+export class PermissionGrantDto {
   @ApiProperty({
     enum: PERMISSION_KEYS,
     description:
@@ -78,7 +78,7 @@ export class RoleAssignmentDto extends CoverageDto {
 }
 
 export class MemberPermissionDto extends IntersectionType(
-  GrantDto,
+  PermissionGrantDto,
   CoverageDto,
 ) {}
 
@@ -86,7 +86,7 @@ export class MemberPermissionDto extends IntersectionType(
  * A grant as the services use it: `key` becomes `permission`, scope filled
  * in. Only known fields are kept, so catalog fields are dropped.
  */
-export function toGrant(grant: GrantDto & CoverageDto) {
+export function toGrant(grant: PermissionGrantDto & CoverageDto) {
   return {
     permission: grant.key,
     scope: grant.scope ?? defaultScope(grant.key),

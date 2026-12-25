@@ -2,7 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 import { Membership, PermissionScope } from '@prisma/client';
 import { MembershipsService } from './memberships.service';
 import { Actor, Grant } from './access';
-import { PermissionKey } from './permissions';
+import { catalogEntry, PermissionKey } from './permissions';
 
 const me = { userId: 'me', companyId: 'company' } as Membership;
 
@@ -173,7 +173,7 @@ describe('member access administration', () => {
       ).rejects.toBeInstanceOf(NotFoundException);
     });
 
-    it('shows permissions with key, not permission', async () => {
+    it('shows permissions in the GET /permissions shape', async () => {
       const db = database();
       db.membership.findFirst.mockResolvedValue(
         target({
@@ -189,7 +189,7 @@ describe('member access administration', () => {
       );
       const { data } = await new MembershipsService(db).get(me, 'member');
       const expected = {
-        key: 'claim.approve',
+        ...catalogEntry('claim.approve'),
         scope: 'ASSIGNED',
         locationIds: ['a'],
         departmentIds: [],

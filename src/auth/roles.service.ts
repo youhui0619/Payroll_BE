@@ -5,7 +5,7 @@ import { audit, fail } from '../common/domain';
 import { paginated } from '../common/page.dto';
 import { Actor } from './access';
 import { assertGrantable } from './grants';
-import { allowedScopes, PERMISSION_KEYS, PERMISSIONS } from './permissions';
+import { catalogEntry, isPermissionKey, PERMISSION_KEYS } from './permissions';
 import { toGrant } from './access.dto';
 import {
   ACTIVE_STATUS_VALUES,
@@ -38,10 +38,10 @@ type RoleRow = Prisma.RoleGetPayload<{ select: typeof roleSelect }>;
 
 const view = ({ _count, permissions, ...role }: RoleRow) => ({
   ...role,
-  permissions: permissions.map(({ permission, scope }) => ({
-    key: permission,
-    scope,
-  })),
+  // Same fields as `GET /permissions`, plus the scope the role grants.
+  permissions: permissions.flatMap(({ permission, scope }) =>
+    isPermissionKey(permission) ? [{ ...catalogEntry(permission), scope }] : [],
+  ),
   memberCount: _count.assignments,
 });
 
@@ -68,15 +68,7 @@ export class RolesService {
 
   /** The fixed permission catalog, for building a role editor. */
   catalog() {
-    return {
-      data: PERMISSION_KEYS.map((key) => ({
-        key,
-        module: PERMISSIONS[key].module,
-        label: PERMISSIONS[key].label,
-        kind: PERMISSIONS[key].kind,
-        scopes: allowedScopes(key),
-      })),
-    };
+    return { data: PERMISSION_KEYS.map(catalogEntry) };
   }
 
   async list(m: Membership, q: RoleQueryDto) {

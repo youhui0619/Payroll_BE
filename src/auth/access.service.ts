@@ -13,7 +13,12 @@ import {
   needsDepartments,
   validGrants,
 } from './access';
-import { PermissionKey } from './permissions';
+import {
+  CatalogEntry,
+  catalogEntry,
+  isPermissionKey,
+  PermissionKey,
+} from './permissions';
 
 type Client = Database | Prisma.TransactionClient;
 
@@ -74,18 +79,23 @@ export type AccessSummary = {
   permissions: GrantView[];
 };
 
-/** A grant as the API shows it: the permission key is `key`. */
-export type GrantView = {
-  key: string;
+/**
+ * A grant as the API shows it: the same fields as `GET /permissions`, plus
+ * the scope and the branches/departments it covers.
+ */
+export type GrantView = CatalogEntry & {
   scope: PermissionScope;
   locationIds: readonly string[];
   departmentIds: readonly string[];
 };
 
-const grantView = ({ permission, ...grant }: Grant): GrantView => ({
-  key: permission,
-  ...grant,
-});
+const grantView = ({
+  permission,
+  ...grant
+}: Omit<Grant, 'permission'> & { permission: string }): GrantView[] =>
+  isPermissionKey(permission)
+    ? [{ ...catalogEntry(permission), ...grant }]
+    : [];
 
 /** Effective grants from active roles and extra permissions. */
 export function grantsOf(row: AccessRow): Grant[] {
@@ -114,12 +124,14 @@ export function summarize(row: AccessRow): AccessSummary {
       active: assignment.role.active,
       ...unit(assignment),
     })),
-    extraPermissions: row.extraPermissions.map((grant) => ({
-      key: grant.permission,
-      scope: grant.scope,
-      ...unit(grant),
-    })),
-    permissions: grantsOf(row).map(grantView),
+    extraPermissions: row.extraPermissions.flatMap((grant) =>
+      grantView({
+        permission: grant.permission,
+        scope: grant.scope,
+        ...unit(grant),
+      }),
+    ),
+    permissions: grantsOf(row).flatMap(grantView),
   };
 }
 

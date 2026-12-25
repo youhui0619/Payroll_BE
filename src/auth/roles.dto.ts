@@ -13,7 +13,7 @@ import {
 } from 'class-validator';
 import { PageDto } from '../common/page.dto';
 import { emptyStringAsUndefined } from '../common/transformers';
-import { GrantDto } from './access.dto';
+import { PermissionGrantDto } from './access.dto';
 
 const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
@@ -35,12 +35,12 @@ export class RoleQueryDto extends PageDto {
 }
 
 export class RolePermissionsDto {
-  @ApiProperty({ type: [GrantDto] })
+  @ApiProperty({ type: [PermissionGrantDto] })
   @IsArray()
   @ArrayMaxSize(200)
   @ValidateNested({ each: true })
-  @Type(() => GrantDto)
-  permissions: GrantDto[];
+  @Type(() => PermissionGrantDto)
+  permissions: PermissionGrantDto[];
 }
 
 export class CreateRoleDto extends RolePermissionsDto {

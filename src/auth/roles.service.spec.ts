@@ -95,7 +95,7 @@ describe('roles administration', () => {
     ]);
   });
 
-  it('shows role permissions with key, not permission', async () => {
+  it('shows role permissions like catalog entries, plus scope', async () => {
     const db = database();
     db.role.findFirst.mockResolvedValue(
       row({
@@ -103,9 +103,16 @@ describe('roles administration', () => {
       }),
     );
     const result = await new RolesService(db).get(me, 'role');
-    expect(result.data.permissions).toEqual([
-      { key: 'leave.approve', scope: 'ASSIGNED' },
-    ]);
+    const entry = new RolesService(db)
+      .catalog()
+      .data.find((item) => item.key === 'leave.approve');
+    expect(result.data.permissions).toEqual([{ ...entry, scope: 'ASSIGNED' }]);
+    expect(result.data.permissions[0]).toMatchObject({
+      key: 'leave.approve',
+      module: 'leave',
+      label: 'Approve leave',
+      kind: 'employee',
+    });
   });
 
   it('lists every catalog permission with its allowed scopes', () => {

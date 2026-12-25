@@ -350,6 +350,25 @@ export function defaultScope(permission: PermissionKey): PermissionScope {
   }
 }
 
+/** A permission as the API shows it, in `GET /permissions` and everywhere else. */
+export type CatalogEntry = {
+  key: PermissionKey;
+  module: string;
+  label: string;
+  kind: PermissionDefinition['kind'];
+  scopes: readonly PermissionScope[];
+};
+
+export function catalogEntry(key: PermissionKey): CatalogEntry {
+  return {
+    key,
+    module: definitions[key].module,
+    label: definitions[key].label,
+    kind: definitions[key].kind,
+    scopes: allowedScopes(key),
+  };
+}
+
 /** Whether a grant of this permission may use the scope. */
 export function scopeAllowed(
   permission: PermissionKey,
